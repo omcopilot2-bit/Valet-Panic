@@ -1,6 +1,7 @@
 // Save data, XP / player level, unlock rules, the local leaderboards.
 // Everything lives in one localStorage record so it can be exported or reset in one place.
 import { PAINTS, OUTFITS, BAY_THEMES, CONFETTI, HATS, HORNS, LEVELS } from './config.js';
+import { COMPANIONS, companionById } from './economy.js';
 import * as platform from './platform.js';
 
 const KEY = 'valetSave2';
@@ -8,12 +9,18 @@ export const MAX_PLAYER_LEVEL = 30;
 
 const DEFAULTS = () => ({
   xp: 0,
+  coins: 0,
+  ownedCompanions: [],
+  petBond: {},
+  equippedCompanion: null,
   best: 0,            // best Classic night
   bestRush: 0,        // best Rush run
   tut: { classic: false, rush: false },
   equipped: { outfit: 'burgundy', bay: 'classic', confetti: 'party', hat: 'cap', horn: 'classic' },
   topRush: [],        // legacy field, kept so old saves still merge
   levels: {},         // { [levelId]: { stars, best } } campaign progress
+  career: { highestShift: 1, bestShift: 0 },
+  endless: {},        // { [shiftNo]: { stars, best, venueId, seed } }
   stats: { runs: 0, parked: 0, delivered: 0, bestMult: 1 },
   runLog: [],         // last 60 finished Shifts, for tuning the star goals from real play
 });
@@ -22,6 +29,7 @@ function safeGet(k) { try { return localStorage.getItem(k); } catch (e) { return
 function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* storage unavailable */ } }
 
 export const save = DEFAULTS();
+let debugCompanionId = null;
 
 function merge(target, src) {
   for (const k of Object.keys(target)) {
@@ -31,6 +39,19 @@ function merge(target, src) {
       else target[k] = src[k];
     }
   }
+}
+
+function normalizeEconomySave() {
+  save.coins = Number.isFinite(Number(save.coins)) ? Math.max(0, Math.floor(Number(save.coins))) : 0;
+  const validIds = new Set(COMPANIONS.map((companion) => companion.id));
+  save.ownedCompanions = [...new Set((Array.isArray(save.ownedCompanions) ? save.ownedCompanions : []).filter((id) => validIds.has(id)))];
+  if (!validIds.has(save.equippedCompanion) || !save.ownedCompanions.includes(save.equippedCompanion)) save.equippedCompanion = null;
+  const bond = {};
+  for (const id of save.ownedCompanions) {
+    const value = Math.floor(Number(save.petBond && save.petBond[id]));
+    if (Number.isFinite(value) && value > 0) bond[id] = Math.min(value, 9999);
+  }
+  save.petBond = bond;
 }
 
 function parseSave(raw) {
@@ -54,11 +75,13 @@ export function load() {
     save.tut.classic = safeGet('valetTut') === '1';
     save.tut.rush = safeGet('valetTutRush') === '1';
   }
+  normalizeEconomySave();
   return save;
 }
 
 // Every save goes to this browser and, on CrazyGames, to the player's account (Data module) so progress follows them across devices.
 export function persist() {
+  normalizeEconomySave();
   const raw = JSON.stringify(save);
   if (platform.isReady()) {
     if (!platform.dataSet(KEY, raw)) safeSet(KEY, raw);
@@ -75,6 +98,7 @@ export function loadFromPlatform(raw = platform.dataGet(KEY), allowLegacyGuestMi
   const remote = parseSave(raw);
   if (remote) {
     merge(save, remote);
+    normalizeEconomySave();
     return { hasPlatformSave: true, migratedLegacySave: false };
   }
 
@@ -83,12 +107,14 @@ export function loadFromPlatform(raw = platform.dataGet(KEY), allowLegacyGuestMi
       || safeGet('valetBestRush') !== null || safeGet('valetTut') !== null || safeGet('valetTutRush') !== null;
     if (hasLegacySave) {
       load();
+      normalizeEconomySave();
       const saved = platform.dataSet(KEY, JSON.stringify(save));
       if (!saved) safeSet(KEY, JSON.stringify(save));
       return { hasPlatformSave: false, migratedLegacySave: true };
     }
   }
 
+  normalizeEconomySave();
   return { hasPlatformSave: false, migratedLegacySave: false };
 }
 
@@ -122,6 +148,48 @@ export function addXp(n) {
   persist();
   return { before, after, unlocked, gained: Math.max(0, Math.round(n)) };
 }
+
+export function addCoins(n) {
+  const amount = Number.isFinite(Number(n)) ? Math.max(0, Math.floor(Number(n))) : 0;
+  if (!amount) return save.coins;
+  save.coins += amount;
+  persist();
+  return save.coins;
+}
+
+export function purchaseCompanion(id) {
+  const companion = companionById(id);
+  if (!companion) return { ok: false, reason: 'unknown', coins: save.coins };
+  if (save.ownedCompanions.includes(id)) return { ok: false, reason: 'owned', coins: save.coins, companion };
+  if (save.coins < companion.price) return { ok: false, reason: 'funds', coins: save.coins, companion };
+  save.coins -= companion.price;
+  save.ownedCompanions.push(id);
+  persist();
+  return { ok: true, coins: save.coins, companion };
+}
+
+export function equipCompanion(id) {
+  if (id !== null && !save.ownedCompanions.includes(id)) return false;
+  save.equippedCompanion = id;
+  persist();
+  return true;
+}
+
+export const bondOf = (id) => (save.petBond && save.petBond[id]) || 0;
+
+export function addBond(id, amount = 1) {
+  if (!save.ownedCompanions.includes(id)) return null;
+  const before = bondOf(id);
+  save.petBond[id] = Math.min(9999, before + Math.max(0, Math.floor(Number(amount)) || 0));
+  persist();
+  return { before, after: save.petBond[id] };
+}
+
+export function setDebugCompanion(id) {
+  debugCompanionId = companionById(id) ? id : null;
+}
+
+export const equippedCompanion = () => companionById(debugCompanionId || save.equippedCompanion);
 
 export const isUnlocked = (item) => (item.level || 1) <= playerLevel();
 
@@ -163,6 +231,14 @@ export const levelBest = (id) => (save.levels[id] ? save.levels[id].best : 0);
 export const isLevelUnlocked = (id) => id <= 1 || levelStars(id - 1) >= 1;
 export const totalStars = () => LEVELS.reduce((n, l) => n + levelStars(l.id), 0);
 export const starsFor = (lv, score) => lv.stars.filter((g) => score >= g).length;
+export const isEndlessUnlocked = () => LEVELS.every((lv) => levelStars(lv.id) >= 1);
+
+// Resume the first unfinished authored shift, then continue from the endless high-water mark.
+export function nextShiftNumber() {
+  const authored = LEVELS.find((lv) => isLevelUnlocked(lv.id) && levelStars(lv.id) < 1);
+  if (authored) return authored.id;
+  return Math.max(LEVELS.length + 1, save.career.highestShift || LEVELS.length + 1);
+}
 
 // Records a finished shift and reports what changed (new stars, a new level unlocked...).
 export function recordLevel(lv, score, stars = starsFor(lv, score)) {
@@ -175,6 +251,30 @@ export function recordLevel(lv, score, stars = starsFor(lv, score)) {
   save.levels[lv.id] = { stars: Math.max(prev.stars, stars), best: Math.max(prev.best, score) };
   const next = LEVELS.find((l) => l.id === lv.id + 1);
   if (info.firstClear && next) info.unlockedNext = next;
+  if (stars >= 1) save.career.highestShift = Math.max(save.career.highestShift || 1, lv.id + 1);
+  info.best = save.levels[lv.id].best;
+  persist();
+  return info;
+}
+
+export function recordEndlessShift(shiftNo, score, stars, meta = {}) {
+  const key = String(shiftNo);
+  const prev = save.endless[key] || { stars: 0, best: 0 };
+  const record = save.endless[key] = {
+    stars: Math.max(prev.stars, stars),
+    best: Math.max(prev.best, score),
+    venueId: meta.venueId || prev.venueId || 0,
+    seed: meta.seed || prev.seed || 0,
+  };
+  const info = {
+    stars, prevStars: prev.stars, prevBest: prev.best,
+    newBest: score > prev.best,
+    firstClear: stars >= 1 && prev.stars === 0,
+    unlockedNext: stars >= 1 && prev.stars === 0 ? { id: shiftNo + 1, name: 'Endless Service' } : null,
+    best: record.best,
+  };
+  if (stars >= 1) save.career.highestShift = Math.max(save.career.highestShift || 1, shiftNo + 1);
+  save.career.bestShift = Math.max(save.career.bestShift || 0, shiftNo);
   persist();
   return info;
 }

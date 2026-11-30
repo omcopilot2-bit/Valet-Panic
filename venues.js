@@ -192,6 +192,28 @@ function lamp(x, z, h, color, size = 3) {
   box(x, h, z, 0.34, 0.2, 0.34, E(color, 2), false);
   glow(x, h, z, size, color, 0.7);
 }
+// Dress the blue perimeter strips outside the paved parking lot. These pieces
+// sit beyond the lot edge so the parking apron itself stays visually open.
+function nocturneSideDressing() {
+  const brass = M(0x78623c, 0.36, 0.7);
+  const dark = M(0x17272b, 0.48, 0.45);
+  const stone = M(0x26383a, 0.62, 0.22);
+  const warm = E(0xffd58a, 1.55);
+  for (const side of [-1, 1]) {
+    const x = side * 18.65;
+    // A low, segmented parapet makes the lot edge feel like a rooftop terrace.
+    for (const z of [-7.6, -5.9, -0.7, 4.8]) {
+      box(side * 17.25, 0.22, z, 0.28, 0.44, 1.55, stone);
+      box(side * 17.25, 0.46, z, 0.34, 0.055, 1.6, brass, false);
+    }
+    for (const z of [-6.7, -3.1, 0.5, 4.1]) {
+      cyl(x, 0.3, z, 0.23, 0.28, 0.6, dark, 10);
+      cyl(x, 0.63, z, 0.29, 0.29, 0.08, brass, 10);
+      box(x, 1.02, z, 0.42, 0.68, 0.42, warm, false);
+      box(x, 1.39, z, 0.5, 0.065, 0.5, brass, false);
+    }
+  }
+}
 function palm(x, z, h = 4.2) {
   const t = cyl(x, h / 2, z, 0.12, 0.2, h, M(0x8a6a44, 0.9), 8);
   t.rotation.z = 0.05;
@@ -883,6 +905,7 @@ export function applyVenue(id = 1) {
   gTex = glowTexture();
   T = 0;
   DOOR.z = -9.08;   // the hotel's door; the other venues' entrance() moves it
+  if (key === 1) nocturneSideDressing();
   if (BUILD[key]) BUILD[key]();
 }
 

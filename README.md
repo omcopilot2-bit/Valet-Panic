@@ -51,9 +51,10 @@ All eight bays are available on every shift; parking capacity and difficulty com
 - **Scene Lab.** Open the game with `?debug` and choose **🧪 Scene lab** to launch any of the 10 shifts without unlocking it. The selected shift uses its real venue, bay arrangement, hazards and parking rules, but has no rival, its timer is frozen, and it does not write scores, stars, XP or run logs. Pause and choose **Choose another scene** to switch layouts.
 
 ## Progression and the Locker
-Every run earns XP (Memory and Duel runs; stars and first clears pay extra). Player levels unlock cosmetics, which you equip in the **Locker** on the title screen:
+Every run earns XP (Memory and Duel runs; stars and first clears pay extra). Player levels unlock cosmetics, which you equip in the **Locker** on the title screen. Duel and Endless shifts also award persistent coins for parked cars, successful hand-offs, stars, clean shifts, perfect parking and a one-time first clear. Spend coins in **Companions** to adopt and equip a low-poly follower that appears beside the Rush valet. Practice, tutorial and Scene Lab runs do not award wallet coins.
+- Companion prices: Scout the dog 350, Pip the parrot 700, Miso the cat 700, Ember the fox 1,200 and Orbit the robot 2,200 coins. Purchases and equipped companions are saved with player progress.
 - Uniforms (levels 2, 4, 6, 9), **hats** (Top Hat 3, Beret 5, Gold Crown 8), **horns** (Beep Beep 4, Trumpet 6), bay-line themes (3, 5, 7), confetti styles (4, 6, 8) and four extra car paints (3, 5, 7, 9) that start appearing on the lot.
-- Progress (including shift stars) lives in one `localStorage` record (`valetSave2`); the old single-value keys are migrated on first launch.
+- Progress (including shift stars, wallet balance and companion ownership) lives in one `localStorage` record (`valetSave2`); the old single-value keys are migrated on first launch.
 
 ## Classic mode: how a night works
 *Classic got a gentler first-pass retune (longer clock, more patient guests, fewer quirk and VIP cars, a bit more breathing room between cars). It is untested: use the same playtest approach as for Shifts.*

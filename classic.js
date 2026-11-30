@@ -13,7 +13,7 @@ import { canHandoff, playerExit, rushInteract, rushParked, tryHandoff } from './
 import { updateRushHUD } from './hud.js';
 import { cars, G, keys, perks, resetPerks, rush, slots, tut, tutorial } from './state.js';
 
-// All tips go through here so the tip jar can track milestones.
+// All score awards go through here so the score bonus meter can track milestones.
 function addScore(n) {
   G.score = Math.max(0, G.score + n);
   if (n > 0 && G.score >= (G.jarLevel + 1) * JAR_SIZE) {
@@ -23,19 +23,19 @@ function addScore(n) {
     void ui.jar.offsetWidth; // restart the animation
     ui.jar.classList.add('pop');
     audio.play('jar');
-    setTimeout(() => toast(`🪙 Tip jar full! +$${JAR_BONUS}`), 350);
+    setTimeout(() => toast(`Score bonus! +${JAR_BONUS} points`), 350);
   }
 }
 
 export function arrivalText() {
-  const vipPart = G.activeCar.vipActive ? `⭐ VIP: park within ${Math.ceil(G.vipLeft)}s for double tips. ` : '';
+  const vipPart = G.activeCar.vipActive ? `⭐ VIP: park within ${Math.ceil(G.vipLeft)}s for double score. ` : '';
   return `${vipPart}Park it in the glowing bay and remember the ID.${quirkLine(G.activeCar)}`;
 }
 
 function pickupText() {
   const left = Math.max(0, freeGuesses() - G.wrongThisShift);
   const guess = left > 0 ? `${left} free wrong guess left this shift.` : 'A wrong car is a strike.';
-  return `Click the car with that ID. ${guess} Hover or press-and-hold to peek at a tag (${perks.peek ? 'free' : '−$' + PEEK_COST}).`;
+  return `Click the car with that ID. ${guess} Hover or press-and-hold to peek at a tag (${perks.peek ? 'free' : PEEK_COST + ' score points'}).`;
 }
 
 export function spawnArrival() {
@@ -103,9 +103,9 @@ export function parkCar() {
   updateHUD();
 
   const label = perfect ? `Perfect park! combo ×${G.streak}` : q > 0.55 ? 'Nice park!' : 'Parked.';
-  toast(`${label} +$${tip}${car.vipActive ? ' (VIP ×2)' : ''}`);
+  toast(`${label} +${tip} points${car.vipActive ? ' (VIP ×2)' : ''}`);
   const s = worldToScreen(bay.x, bay.z, 1.2);
-  popScore(`+ $${tip}`, s.x, s.y);
+  popScore(`+${tip}`, s.x, s.y);
   if (perfect) { confetti(bay.x, bay.z); audio.play('perfect'); }
   else audio.play('good');
 }
@@ -143,7 +143,7 @@ export function callPickup() {
 
   if (!tut.done && !tut.pickup) {
     tut.pickup = true;
-    coach('The lobby wants a car. Click the one with that ID. Not sure? Hover (or press and hold) a car to peek at its tag for −$5. Your first wrong guess each shift is free.', 11000);
+    coach('The lobby wants a car. Click the one with that ID. Not sure? Hover (or press and hold) a car to peek at its tag for 5 score points. Your first wrong guess each shift is free.', 11000);
   }
 }
 
@@ -181,9 +181,9 @@ export function retrieveCar(car) {
     ui.pickup.classList.remove('show');
     markAllSlots(false);
     updateHUD();
-    toast(`Perfect hand-off. +$${bonus}`);
+    toast(`Perfect hand-off. +${bonus} points`);
     const s = worldToScreen(car.x, car.z, 1.2);
-    popScore(`+ $${bonus}`, s.x, s.y);
+    popScore(`+${bonus}`, s.x, s.y);
     audio.play('good');
     return;
   }
@@ -196,13 +196,13 @@ export function retrieveCar(car) {
     G.wrongFlash = 0.6;
     audio.play('bad');
     updateHUD();
-    toast('Wrong keys! −$10 · free pass used');
+    toast('Wrong keys! −10 points · free pass used');
     return;
   }
   const timeLoss = G.shift === 1 ? 0 : 2;
   G.seconds = Math.max(0, G.seconds - timeLoss);
   strike();
-  if (G.lives > 0) toast(`Wrong keys! −$10${timeLoss ? ` · −${timeLoss} sec` : ''} · strike`);
+  if (G.lives > 0) toast(`Wrong keys! −10 points${timeLoss ? ` · −${timeLoss} sec` : ''} · strike`);
 }
 
 export function failPickup() {
@@ -216,7 +216,7 @@ export function failPickup() {
   G.seconds = Math.max(0, G.seconds - 2);
   G.score = Math.max(0, G.score - 15);
   strike();
-  if (G.lives > 0) toast(`Guest ${id} gave up waiting. −$15 · −2 sec · strike`);
+  if (G.lives > 0) toast(`Guest ${id} gave up waiting. −15 points · −2 sec · strike`);
 }
 
 function strike() {
@@ -308,8 +308,8 @@ export function endShift() {
     ${deltaLine(G.score, prevBest, record)}
     <div class="hero-rule"></div>
     <div class="features">
-      <div class="feature"><b>$${G.score}</b>TOTAL TIPS</div>
-      <div class="feature"><b>$${G.best}</b>BEST NIGHT</div>
+      <div class="feature"><b>${G.score}</b>TOTAL SCORE</div>
+      <div class="feature"><b>${G.best}</b>BEST SCORE</div>
       <div class="feature"><b>${G.shift}</b>SHIFT REACHED</div>
     </div>
     ${levelBlock(prog)}
@@ -357,8 +357,8 @@ function completeShift() {
     <p>Pick a perk for shift ${G.shift + 1}: ${quotaFor(G.shift + 1)} guests, shorter patience, new quirks.</p>
     <div class="hero-rule"></div>
     <div class="features">
-      <div class="feature"><b>$${G.score}</b>TOTAL TIPS</div>
-      <div class="feature"><b>+$${bonus}</b>SHIFT BONUS</div>
+      <div class="feature"><b>${G.score}</b>SHIFT SCORE</div>
+      <div class="feature"><b>+${bonus}</b>SHIFT BONUS</div>
       <div class="feature"><b>${'♥'.repeat(G.lives)}</b>STRIKES LEFT</div>
     </div>
     ${choices}
@@ -368,7 +368,7 @@ function completeShift() {
 
 export function updateHUD() {
   if (G.mode === 'rush') { updateRushHUD(); return; }
-  ui.score.textContent = '$' + String(G.score).padStart(3, '0');
+  ui.score.textContent = String(G.score).padStart(3, '0');
   ui.streak.textContent = '×' + G.streak;
   ui.streak.classList.toggle('hot', G.streak >= 3);
   ui.step.textContent = `Shift ${G.shift} · ${G.served}/${G.quota}`;
@@ -379,7 +379,7 @@ export function updateHUD() {
   const jar = Math.max(0, Math.min(JAR_SIZE, G.score - G.jarLevel * JAR_SIZE));
   ui.jar.style.visibility = '';
   ui.jarFill.style.width = jar + '%';
-  ui.jarLabel.textContent = `TIP JAR $${jar} / $${JAR_SIZE}`;
+  ui.jarLabel.textContent = `SCORE BONUS ${jar} / ${JAR_SIZE}`;
 
   if (G.phase === 'arrival' && G.activeCar) {
     ui.title.textContent = 'A new set of keys.';

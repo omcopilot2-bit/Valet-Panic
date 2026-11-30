@@ -3,9 +3,10 @@ import { resetLot, seedCars } from './cars.js';
 import { start } from './classic.js';
 import { BAY_THEMES, CONFETTI, HATS, HORNS, levelMods, LEVELS, OUTFITS, PAINTS } from './config.js';
 import { $, applyModeHud, audio, modelCache, TITLE_HTML, toast, ui } from './core.js';
+import { BOND_PERKS, bondTier, COMPANIONS } from './economy.js';
 import { cancelPeek, getSteerMode, setSteerMode } from './input.js';
 import * as platform from './platform.js';
-import { equip, equippedItem, isLevelUnlocked, isUnlocked, levelBest, levelInfo, levelStars, runLogSummary, save, totalStars } from './progress.js';
+import { bondOf, equip, equipCompanion, equippedCompanion, equippedItem, isEndlessUnlocked, isLevelUnlocked, isUnlocked, levelBest, levelInfo, levelStars, nextShiftNumber, purchaseCompanion, runLogSummary, save, setDebugCompanion, totalStars } from './progress.js';
 import { applyLevelLayout } from './shifts-world.js';
 import { finishTutorial, startRush } from './shifts.js';
 import { G, keys, rush, tut, tutorial } from './state.js';
@@ -15,14 +16,14 @@ import { setBayTheme } from './world.js';
 let titleLoadError = '';
 
 /* ---------- end-screen helpers ---------- */
-// "▲ New best" or "$N short of your best" so a run always ends with a target for the next one.
+// "▲ New best" or "N points short of your best" so a run always ends with a target for the next one.
 export function deltaLine(sc, prev, record) {
-  if (record && prev > 0) return `<p class="delta up">▲ New best! +$${sc - prev} over your old record</p>`;
-  if (record) return `<p class="delta up">▲ First record set: $${sc}</p>`;
+  if (record && prev > 0) return `<p class="delta up">▲ New best! +${sc - prev} points over your old record</p>`;
+  if (record) return `<p class="delta up">▲ First record set: ${sc} points</p>`;
   if (!prev) return '<p class="delta">Park a car to put a score on the board.</p>';
   const gap = prev - sc;
   const pct = prev ? Math.round(sc / prev * 100) : 0;
-  return `<p class="delta ${gap <= prev * 0.15 ? 'up' : 'down'}">$${gap} short of your best (${pct}%)</p>`;
+  return `<p class="delta ${gap <= prev * 0.15 ? 'up' : 'down'}">${gap} points short of your best (${pct}%)</p>`;
 }
 
 // XP bar (animated after the card is drawn) plus any new unlocks.
@@ -78,7 +79,81 @@ function showLocker() {
       ${row('CAR HORN (press H when driving)', 'horn', HORNS)}
       <div><h3>CAR PAINTS (appear on the lot automatically)</h3><div class="chips">${paints}</div></div>
     </div>
+    <button class="play ghost" id="lockerCompanions">🪙 Companion shop</button>
     <button class="play ghost" id="lockBack">Back</button>`, handlers);
+  document.getElementById('lockerCompanions')?.addEventListener('click', () => showCompanionShop());
+}
+
+export function showCompanionShop() {
+  const handlers = { petBack: showTitle };
+  const equipped = equippedCompanion();
+  const cards = COMPANIONS.map((pet) => {
+    const owned = save.ownedCompanions.includes(pet.id);
+    const isEquipped = save.equippedCompanion === pet.id;
+    const canAfford = save.coins >= pet.price;
+    const id = `pet_${pet.id}`;
+    const bond = bondOf(pet.id), tier = bondTier(bond);
+    handlers[id] = () => {
+      if (owned) {
+        if (isEquipped) return;
+        equipCompanion(pet.id);
+        toast(`${pet.name} is coming along!`);
+      } else {
+        const result = purchaseCompanion(pet.id);
+        if (!result.ok) {
+          toast(result.reason === 'funds' ? `Earn ${pet.price - save.coins} more coins for ${pet.name}.` : 'That companion is already yours.');
+          return;
+        }
+        equipCompanion(pet.id);
+        toast(`${pet.name} joined your valet team!`);
+      }
+      updateBestLine();
+      showCompanionShop();
+    };
+    const action = isEquipped ? 'Equipped ✓' : owned ? 'Equip companion' : canAfford ? `Adopt · 🪙 ${pet.price}` : `Need 🪙 ${pet.price - save.coins} more`;
+    return `<article class="companion-card${isEquipped ? ' equipped' : ''}">
+      <div class="companion-avatar" aria-hidden="true">${pet.icon}</div>
+      <div class="companion-copy"><h2>${pet.name}</h2><p>${pet.description} “${pet.voice.perfect[0]}”</p><span class="companion-price">${owned ? `OWNED · 💛 ${bond}${tier ? ` · ${BOND_PERKS[tier]}` : ''}` : `🪙 ${pet.price}`}</span></div>
+      <button class="companion-action${isEquipped ? ' selected' : ''}" id="${id}"${isEquipped || (!owned && !canAfford) ? ' disabled' : ''}>${action}</button>
+    </article>`;
+  }).join('');
+  if (equipped) handlers.petUnequip = () => { equipCompanion(null); updateBestLine(); showCompanionShop(); };
+  showCard(`<div class="hero-eyebrow">NOCTURNE VALET CLUB · COMPANIONS</div>
+    <h1 style="font-size:clamp(34px,6vw,50px)">Bring a <em>buddy.</em></h1>
+    <p>Earn coins from shifts, adopt a companion, then equip it to follow your valet around the lot. Press F or tap your buddy to pet it: bond unlocks more tricks, a gold collar and a party hat.</p>
+    <div class="wallet-card"><span>YOUR COINS</span><b>🪙 ${save.coins}</b><small>${save.ownedCompanions.length}/${COMPANIONS.length} companions collected${equipped ? ` · ${equipped.name} equipped` : ' · No companion equipped'}</small></div>
+    <div class="companion-shop">${cards}</div>
+    ${equipped ? '<button class="play ghost" id="petUnequip">Unequip companion</button>' : ''}
+    <button class="play ghost" id="petBack">Back</button>`, handlers);
+}
+
+function showCompanionLab() {
+  const currentShift = Number($('#debugShiftNo')?.value);
+  const defaultShift = Number.isInteger(currentShift) && currentShift >= 1 && currentShift <= 9999 ? currentShift : 1;
+  const handlers = { companionLabBack: showTitle };
+  const cards = COMPANIONS.map((pet) => {
+    const id = `testCompanion_${pet.id}`;
+    handlers[id] = () => {
+      const shiftNo = Number($('#companionTestShiftNo')?.value);
+      if (!Number.isInteger(shiftNo) || shiftNo < 1 || shiftNo > 9999) {
+        toast('Enter a shift number from 1 to 9999.');
+        return;
+      }
+      setDebugCompanion(pet.id);
+      startRush({ shiftNo, debugRun: true });
+    };
+    return `<article class="companion-card">
+      <div class="companion-avatar" aria-hidden="true">${pet.icon}</div>
+      <div class="companion-copy"><h2>${pet.name}</h2><p>${pet.description}</p><span class="companion-price">DEBUG TEST · NO PURCHASE</span></div>
+      <button class="companion-action" id="${id}">Test ${pet.name}</button>
+    </article>`;
+  }).join('');
+  showCard(`<div class="hero-eyebrow">DEBUG TOOLS · COMPANION LAB</div>
+    <h1 style="font-size:clamp(34px,6vw,50px)">Test a <em>companion.</em></h1>
+    <p>Choose any companion and launch a non-saving test shift. It won’t change your coins or shop ownership.</p>
+    <div class="debug-shift"><label for="companionTestShiftNo">TEST SHIFT #</label><input id="companionTestShiftNo" type="number" min="1" max="9999" step="1" value="${defaultShift}"></div>
+    <div class="companion-shop">${cards}</div>
+    <button class="play ghost" id="companionLabBack">Back</button>`, handlers);
 }
 
 export function showCard(html, handlers) {
@@ -95,7 +170,7 @@ export function updateBestLine() {
   const el = $('#bestLine');
   if (!el) return;
   const parts = [];
-  if (G.best > 0) parts.push(`Memory $${G.best}`);
+  if (G.best > 0) parts.push(`Memory score ${G.best}`);
   if (totalStars() > 0) parts.push(`Duel ★ ${totalStars()}/${LEVELS.length * 3}`);
   el.textContent = parts.length ? `Best night: ${parts.join(' · ')}` : '';
 
@@ -104,10 +179,13 @@ export function updateBestLine() {
   if (prof) {
     prof.innerHTML = `Valet level ${li.level} · ${li.into}/${li.need} XP<span class="xpbar"><i style="width:${Math.round(li.into / li.need * 100)}%"></i></span>`;
   }
+  const wallet = $('#walletBalance');
+  if (wallet) wallet.textContent = `🪙 ${save.coins}`;
 }
 
 // Restores the original title screen (used by "Main menu").
 export function showTitle() {
+  setDebugCompanion(null);
   G.running = false;
   G.paused = false;
   G.mode = 'classic';
@@ -211,12 +289,18 @@ export function setTitleButtons(savesReady = true) {
   const a = $('#start'), b = $('#startRush');
   const log = $('#logBtn');
   const sceneLab = $('#sceneLabBtn');
+  const debugShiftPanel = $('#debugShiftPanel');
+  const debugShiftGo = $('#debugShiftGo');
+  const companionLabBtn = $('#companionLabBtn');
+  const debug = new URLSearchParams(location.search).has('debug');
   if (a) a.textContent = ready ? 'Memory' : waiting;
   if (b) b.textContent = ready ? 'Duel' : waiting;
-  document.querySelectorAll('#start, #startRush, #tutorialBtn, #levelsBtn, #locker, #logBtn, #sceneLabBtn')
+  document.querySelectorAll('#start, #startRush, #tutorialBtn, #levelsBtn, #locker, #companions, #logBtn, #sceneLabBtn, #debugShiftGo, #companionLabBtn')
     .forEach((el) => { el.disabled = !ready; });
-  if (log) log.hidden = !new URLSearchParams(location.search).has('debug');
-  if (sceneLab) sceneLab.hidden = !new URLSearchParams(location.search).has('debug');
+  if (log) log.hidden = !debug;
+  if (sceneLab) sceneLab.hidden = !debug;
+  if (debugShiftPanel) debugShiftPanel.hidden = !debug;
+  if (companionLabBtn) companionLabBtn.hidden = !debug;
 }
 
 export function setTitleLoadError(message) {
@@ -224,10 +308,10 @@ export function setTitleLoadError(message) {
   setTitleButtons(false);
 }
 
-// The shift the Shifts button plays: the first unlocked one with no stars yet, else the first not at 3 stars.
-function nextShiftId() {
-  const f = LEVELS.find((l) => isLevelUnlocked(l.id) && levelStars(l.id) === 0) || LEVELS.find((l) => levelStars(l.id) < 3);
-  return f ? f.id : 1;
+// Continue the campaign ladder, then keep moving forward through generated shifts.
+function nextShiftOptions() {
+  const shiftNo = nextShiftNumber();
+  return shiftNo > LEVELS.length ? { shiftNo } : { level: shiftNo };
 }
 
 // Playtest helper: copies every logged run plus a per-shift summary as JSON, so star goals can be tuned from real sessions.
@@ -243,12 +327,26 @@ export function bindTitle() {
   setTitleButtons();
   const on = (sel, fn) => { const el = $(sel); if (el) el.addEventListener('click', fn); };
   on('#start', () => { audio.ensure(); start(); });
-  on('#startRush', () => { audio.ensure(); if (tut.rushDone) startRush({ level: nextShiftId() }); else startRush({ tutorial: true }); });   // the very first visit is the guided run
+  on('#startRush', () => { audio.ensure(); if (tut.rushDone) startRush(nextShiftOptions()); else startRush({ tutorial: true }); });   // the very first visit is the guided run
   on('#tutorialBtn', () => { audio.ensure(); startRush({ tutorial: true }); });
   on('#locker', showLocker);
+  on('#companions', showCompanionShop);
   on('#logBtn', copyPlaytestLog);
   on('#levelsBtn', () => { audio.ensure(); showLevelSelect(); });
   on('#sceneLabBtn', () => { audio.ensure(); showSceneLab(); });
+  on('#companionLabBtn', () => { audio.ensure(); showCompanionLab(); });
+  on('#debugShiftGo', () => {
+    const shiftNo = Number($('#debugShiftNo')?.value);
+    if (!Number.isInteger(shiftNo) || shiftNo < 1 || shiftNo > 9999) {
+      toast('Enter a shift number from 1 to 9999.');
+      return;
+    }
+    audio.ensure();
+    startRush({ shiftNo, debugRun: true });
+  });
+  $('#debugShiftNo')?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') $('#debugShiftGo')?.click();
+  });
 }
 
 // Unlocked-only campaign selection remains unchanged; the scene lab is an explicit, non-recording test path.
@@ -269,7 +367,7 @@ export function showSceneLab() {
   showCard(`
     <div class="hero-eyebrow">DEVELOPER PLAYTEST · NO CAMPAIGN PROGRESS</div>
     <h1 style="font-size:clamp(34px,6vw,50px)">Scene <em>lab.</em></h1>
-    <p style="font-size:16px">Every venue is available. Walk and drive the real layout; runs here do not affect stars, scores, XP, or saves. Pause to return and pick another scene.</p>
+    <p style="font-size:16px">Every venue is available. Test the full shift with the rival valet; runs here do not affect stars, scores, XP, or saves. Pause to return and pick another scene.</p>
     <div class="levels">${cards}</div>
     <button class="play ghost" id="sceneLabBack">Back</button>`, handlers);
 }
@@ -292,12 +390,20 @@ export function showLevelSelect() {
       <span class="tag">${open ? `📍 ${venueName(lv.id)} · ${lv.tagline}` : 'Earn a star on the previous shift to unlock.'}</span>
       <div class="mods">${mods}</div>
       <div class="meta"><span class="st">${[1, 2, 3].map((i) => `<span class="${i <= st ? 'on' : ''}">★</span>`).join('')}</span>
-      <span>${open ? (levelBest(lv.id) ? `Best $${levelBest(lv.id)}` : lv.secs + 's') : '🔒'}</span></div></button>`;
+      <span>${open ? (levelBest(lv.id) ? `Best score ${levelBest(lv.id)}` : lv.secs + 's') : '🔒'}</span></div></button>`;
   }).join('');
+  const endlessUnlocked = isEndlessUnlocked();
+  const endlessNo = nextShiftNumber();
+  if (endlessUnlocked) handlers.endlessCareer = () => startRush({ shiftNo: endlessNo });
+  const endlessCard = `<button class="lvl-card${endlessUnlocked ? (endlessNo === nextShiftNumber() ? ' next' : '') : ''}" id="endlessCareer"${endlessUnlocked ? '' : ' disabled'}>
+    <b><i>∞</i>Endless Service</b>
+    <span class="tag">${endlessUnlocked ? `Shift ${endlessNo} · Generated venue and challenge` : 'Earn a star on every venue to unlock unlimited shifts.'}</span>
+    <div class="mods"><span class="mod">♾️ Rotating venues</span><span class="mod">🎲 New shift rules</span></div>
+    <div class="meta"><span class="st">∞</span><span>${endlessUnlocked ? `Farthest shift ${save.career.bestShift || '—'}` : '🔒'}</span></div></button>`;
   showCard(`
-    <div class="hero-eyebrow">SHIFTS · ★ ${totalStars()} / ${LEVELS.length * 3}</div>
+    <div class="hero-eyebrow">CAMPAIGN + ENDLESS · ★ ${totalStars()} / ${LEVELS.length * 3}</div>
     <h1 style="font-size:clamp(34px,6vw,50px)">Pick a <em>shift.</em></h1>
-    <p style="font-size:16px">Hit the tip goals to earn stars. Every shift plays differently.</p>
-    <div class="levels">${cards}</div>
+    <p style="font-size:16px">Beat the rival to earn stars. Clear every venue to unlock an endless sequence of generated shifts.</p>
+    <div class="levels">${cards}${endlessCard}</div>
     <button class="play ghost" id="lvBack">Back</button>`, handlers);
 }

@@ -59,12 +59,14 @@ export const newRushStats = () => ({ crashes: 0, comboLost: 0, guestsLost: 0, ke
 
 export const rush = {
   lv: LEVELS[0],                    // the shift being played
+  shiftNo: 1,                       // campaign / endless progression number (venue ID remains lv.id)
   sceneLab: false,
+  debugRun: false,
   level: 1, elapsed: 0, chain: 0, meter: 0, mult: 1, maxMult: 1, parked: 0,
   spawnIn: 0, nextSlot: null, nitro: 0, boost: 0, token: null, tokenIn: 28,
   hudT: 0, lastTick: -1, fullWarned: false, autoT: 0,
   delivered: 0, calls: [],          // guests waiting at the PICK-UP curb (several at higher levels)
-  waiting: null, inbound: null, pl: null, near: null, rival: null, stallT: 0,   // rival: the AI valet you race (null in the tutorial)
+  waiting: null, inbound: null, queued: [], queueWait: 0, pl: null, near: null, rival: null, stallT: 0,   // rival: the AI valet you race (null in the tutorial)
   arrived: 0, guestTotal: 0, doneT: null, closingNoted: false, endNext: null, mini: null,
   enterT: 0, stillT: 0, lastPark: null, hornCd: 0, doorT: 0, doorman: null,     // on-foot / park timers and the lobby doorman
   eventIn: 0, wedding: 0, vipNext: 0, coffee: 0, perfectStreak: 0,   // random events and boons

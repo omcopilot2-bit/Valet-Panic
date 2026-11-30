@@ -221,6 +221,7 @@ function layerWeights(rpm, rpms) {
 export function createAudio(initiallyOn = true) {
   let ctx = null;
   let master = null;
+  let masterComp = null;
   let engineFilter = null;
   let engineGain = null;   // shared output level for whichever engine is active
   let engineShiftGain = null;
@@ -348,7 +349,14 @@ export function createAudio(initiallyOn = true) {
       ctx = new AC();
       master = ctx.createGain();
       master.gain.value = on ? 1 : 0;
-      master.connect(ctx.destination);
+      // Keep the louder music and engine mix from clipping on small speakers.
+      masterComp = ctx.createDynamicsCompressor();
+      masterComp.threshold.value = -7;
+      masterComp.knee.value = 10;
+      masterComp.ratio.value = 3;
+      masterComp.attack.value = 0.004;
+      masterComp.release.value = 0.16;
+      master.connect(masterComp).connect(ctx.destination);
 
       // engine chain: voice -> filter -> level -> shift cut -> master
       engineFilter = ctx.createBiquadFilter();
@@ -547,7 +555,7 @@ export function createAudio(initiallyOn = true) {
         M.bus.connect(master);
       }
       M.bus.gain.cancelScheduledValues(ctx.currentTime);
-      M.bus.gain.setTargetAtTime(0.22, ctx.currentTime, 0.3);
+      M.bus.gain.setTargetAtTime(0.34, ctx.currentTime, 0.3);
       if (M.running) return;
       M.running = true;
       M.step = 0;
@@ -630,8 +638,9 @@ export function createAudio(initiallyOn = true) {
       });
 
       const norm = Math.max(0, Math.min(1, (rpm - profile.idle) / (profile.redline - profile.idle)));
-      engineGain.gain.setTargetAtTime((0.28 + norm * 0.2) * (0.7 + 0.3 * load), t, 0.08);
-      engineFilter.frequency.setTargetAtTime((profile.cutoff + speed * profile.rise) * 2 * (0.55 + 0.45 * load), t, 0.12);
+      // Bring up the engine body and some upper harmonics so it reads on phone speakers.
+      engineGain.gain.setTargetAtTime((0.38 + norm * 0.25) * (0.7 + 0.3 * load), t, 0.08);
+      engineFilter.frequency.setTargetAtTime((profile.cutoff + speed * profile.rise) * 2.25 * (0.55 + 0.45 * load), t, 0.12);
       roadGain.gain.setTargetAtTime(Math.pow(Math.min(speed / 5.6, 1), 1.5) * 0.07, t, 0.15);
       if (profile.turbo) {
         turboOsc.frequency.setTargetAtTime(1800 + norm * 4200, t, 0.1);
@@ -671,6 +680,12 @@ export function createAudio(initiallyOn = true) {
           blip('sine', 1175 * k, 1175 * k, 0.05, 0.14, 0.09);
           return blip('sine', 1568 * k, 1568 * k, 0.055, 0.3, 0.18);
         }
+        case 'pet':
+          if (style === 'bark') { blip('sawtooth', 420, 180, 0.07, 0.09); return blip('sawtooth', 380, 160, 0.06, 0.09, 0.13); }
+          if (style === 'chirp') { blip('sine', 1500, 2300, 0.06, 0.07); return blip('sine', 1800, 2600, 0.05, 0.07, 0.09); }
+          if (style === 'meow') return blip('triangle', 520, 780, 0.06, 0.2);
+          if (style === 'yip') return blip('square', 760, 520, 0.04, 0.09);
+          blip('square', 880, 880, 0.035, 0.05); return blip('square', 1320, 1320, 0.035, 0.05, 0.08);
         case 'jar': // coin clink
           if (sample('coins', 0.6)) return;
           blip('triangle', 1400, 1400, 0.04, 0.1, 0);

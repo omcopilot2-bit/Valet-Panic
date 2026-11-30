@@ -82,13 +82,17 @@ function makeCar(file, color, id, colorIndex, quirk = null, vip = false, special
   const body = modelCache.get(file).clone(true);
   cloneMaterials(body);
   tintCar(body, color);
+  const frontWheels = [];
+  body.traverse((o) => {
+    if (/^wheel-front-(left|right)$/i.test(o.name || '')) frontWheels.push({ node: o, baseY: o.rotation.y });
+  });
 
   const wrapper = new THREE.Group();
   wrapper.add(body);
 
   const car = {
     id, file, color, colorIndex, quirk, vip, special, vipActive: vip,
-    root: wrapper, body, tag: null,
+    root: wrapper, body, frontWheels, tag: null,
     x: 0, z: 0, yaw: 0, vx: 0, vz: 0, speed: 0,
     slot: null, parked: false, exit: false, exitLane: 0, snap: null, honk: 2,
     parkQuality: 0, tagTimer: 0, peekTimer: 0, peeked: false,
@@ -264,7 +268,7 @@ export function peekCar(car) {
     if (!perks.peek) {
       G.score = Math.max(0, G.score - PEEK_COST);
       const s = worldToScreen(car.x, car.z, 1.5);
-      popScore(`− $${PEEK_COST}`, s.x, s.y);
+      popScore(`−${PEEK_COST}`, s.x, s.y);
       updateHUD();
     }
   }

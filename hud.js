@@ -21,16 +21,16 @@ const TUTORIAL_TEXT = {
 };
 
 export function updateRushHUD() {
-  ui.score.textContent = '$' + String(G.score).padStart(3, '0');
+  ui.score.textContent = String(G.score).padStart(3, '0');
   ui.streak.textContent = '×' + rush.mult;
   ui.streak.classList.toggle('hot', rush.mult >= 3);
   const you = rush.parked + rush.delivered, rvN = rivalScore();
-  ui.lives.textContent = tutorial.on ? '–' : rush.sceneLab ? 'LAB' : `${you}–${rvN}${you === rvN ? '' : you > rvN ? ' ▲' : ' ▼'}`; // campaign duel score
+  ui.lives.textContent = tutorial.on ? '–' : rush.sceneLab ? `LAB ${you}–${rvN}` : `${you}–${rvN}${you === rvN ? '' : you > rvN ? ' ▲' : ' ▼'}`; // campaign duel score; show the same score while testing
   ui.lives.style.color = tutorial.on || rush.sceneLab || you === rvN ? '' : you > rvN ? 'var(--mint)' : 'var(--coral)';
-  ui.step.textContent = rush.sceneLab ? `SCENE LAB · ${rush.lv.name}` : `SHIFT ${rush.lv.id} · ${rush.lv.name}${rush.stats.perks.length ? ' ' + rush.stats.perks.join('') : ''}`;
+  ui.step.textContent = rush.sceneLab ? `SCENE LAB · ${rush.lv.name}` : `${rush.debugRun ? 'TEST · ' : ''}SHIFT ${rush.shiftNo || rush.lv.id} · ${rush.lv.name}${rush.lv.challengeName ? ` · ${rush.lv.challengeName}` : ''}${rush.stats.perks.length ? ' ' + rush.stats.perks.join('') : ''}`;
   ui.bar.style.width = (tutorial.on || rush.sceneLab ? 0 : Math.min(100, rush.elapsed / rush.lv.secs * 100)) + '%';
   const timeLabel = document.getElementById('timeLabel');
-  if (timeLabel) timeLabel.textContent = rush.sceneLab ? 'TEST' : 'TIME';
+  if (timeLabel) timeLabel.textContent = rush.sceneLab || rush.debugRun ? 'TEST' : 'TIME';
   ui.brief.dataset.mode = 'arrival';
   ui.jarFill.style.width = (rush.meter * 100) + '%';
   ui.jarLabel.textContent = rush.chain > 0 ? `CHAIN ${rush.chain}` : '';
@@ -45,7 +45,7 @@ export function updateRushHUD() {
     ui.callMain.textContent = 'Green ring → right side';
   } else if (G.activeCar && G.activeCar.slot) {
     const nx = rush.nextSlot && !rush.nextSlot.car ? ' → ' + String(rush.nextSlot.id).padStart(2, '0') : '';
-    ui.callLabel.textContent = G.activeCar.vipActive ? `⭐ VIP · DOUBLE TIPS · ${Math.ceil(G.vipLeft)}s` : 'PARK FAST · KEEP THE COMBO';
+    ui.callLabel.textContent = G.activeCar.vipActive ? `⭐ VIP · DOUBLE SCORE · ${Math.ceil(G.vipLeft)}s` : 'PARK FAST · KEEP THE COMBO';
     ui.callMain.textContent = `Bay ${bayName(G.activeCar.slot)}${nx}`;
   } else {
     const parts = [];
@@ -62,7 +62,7 @@ export function updateRushHUD() {
   let text = `Roll into the glowing ring. It parks itself.${quirkLine(G.activeCar)}`;
   const fx = [];
   if (rush.nitro > 0) fx.push(`⚡ NITRO ${Math.ceil(rush.nitro)}s · hold W`);
-  if (rush.boost > 0) fx.push(`💰 ×2 TIPS ${Math.ceil(rush.boost)}s`);
+  if (rush.boost > 0) fx.push(`💰 ×2 SCORE ${Math.ceil(rush.boost)}s`);
   if (rush.coffee > 0) fx.push(`☕ COFFEE ${Math.ceil(rush.coffee)}s`);
   if (rush.wedding > 0) fx.push(`💒 WEDDING +30% ${Math.ceil(rush.wedding)}s`);
   if (fx.length) text = fx.join(' · ');

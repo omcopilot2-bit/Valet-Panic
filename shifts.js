@@ -4,26 +4,29 @@ import { buildPlan, stepDrive } from './autodrive.js';
 import { CAR_BODY_OFFSETS, CAR_BODY_RADIUS, carPathBlocked, carPathHitsCircle, circleVsCollider, circleVsParkingBox, separationNormal } from './collision.js';
 import { disposeCar, makeRandomCar, placeCar, resetLot, seedCars, updateTags } from './cars.js';
 import { parkCar } from './classic.js';
-import { angleDifference, BOUNDS, DOOR, dropPath, DROPOFF, duelGoals, exitPath, duelStars, EXIT_LANE_BACK, EXIT_LANE_FRONT, HANDOFF, HANDOFF_ANGLE, HANDOFF_YAW, LEVELS, MAX_LIVES, PARKED_HALF, reduceMotion, RUSH_PERKS, SPECIALS, VIP_WINDOW } from './config.js';
+import { angleDifference, BOUNDS, DOOR, dropPath, DROPOFF, duelGoals, exitPath, duelStars, EXIT_LANE_BACK, EXIT_LANE_FRONT, HANDOFF, HANDOFF_ANGLE, HANDOFF_YAW, LEVELS, MAX_LIVES, PARKED_HALF, PLAYER_RUN_SPEED, reduceMotion, RUSH_PERKS, SPECIALS, VIP_WINDOW } from './config.js';
 import { applyModeHud, audio, bubble, coach, confetti, formatTime, markAllSlots, markTarget, modelCache, openSlots, parkRadius, parkSpeed, parkYaw, PARK_ANGLE, popScore, toast, ui, worldToScreen } from './core.js';
 import { angleToBay, drive, hornTick, stepExit, stepSnap } from './driving.js';
 import { ringBurst } from './fx.js';
 import { armResultsKeys, cancelPeek } from './input.js';
-import { enterBuilding, guide, otherPeople, poof, pushFromObstacles, pushFromPeople, removeFigure, spawnFigure, walkTo } from './people.js';
+import { activePet, companionEnterCar, companionExitCar, companionReact, enterBuilding, guide, otherPeople, poof, pushFromObstacles, pushFromPeople, removeFigure, spawnFigure, walkTo } from './people.js';
 import * as platform from './platform.js';
-import { addXp, logRun, persist, recordLevel, save, submitScore } from './progress.js';
+import { addCoins, addXp, levelInfo, logRun, persist, recordEndlessShift, recordLevel, save, submitScore } from './progress.js';
 import { applyLevelLayout, clearToken, closePerkPicker, collectToken, fireEvent, nearMiss, offerShiftIntro, spawnToken, tokenDelay, tokenTexture, updateLevelProps } from './shifts-world.js';
 import { cars, G, hooks, keys, newRushStats, resetPerks, rivalScore, rush, slots, touchInput, tut, tutorial } from './state.js';
 import { newRival, stepRivalCar, updateRival } from './rival.js';
 import { updateRushHUD } from './hud.js';
 import { showShiftResults } from './results.js';
 import { coneAlleyArrivalRoute, coneAlleyExitRoute } from './routes.js';
+import { generateEndlessShift } from './shift-generator.js';
+import { BOND_PERKS, bondTier, calculateCoinReward, COMPANIONS, companionById } from './economy.js';
 
 const rushDrain = () => (1 / Math.max(6, 11 - (rush.level - 1) * 0.5)) * (1 - 0.2 * rush.perks.combo);   // meter empties in 7s, shrinking to 3.5s
 
 export const rushLeaveDelay = () => Math.min(34, 20 + rush.level * 1.5);         // how long a parked car lingers before its guest returns
 
 const rushTip = (base) => Math.round(base * rush.mult * (rush.boost > 0 ? 2 : 1) * (rush.wedding > 0 ? 1.3 : 1) * (1 + 0.2 * rush.perks.tips));
+const DROP_QUEUE_SPACING = 3.4; // cars are about 2.85 units long, leaving a visible safety gap
 
 const keyWait = () => Math.max(22, 36 - (rush.level - 1) * 1.5) * (1 + 0.15 * rush.perks.calm);    // how long a dropped-off car may sit
 
@@ -73,31 +76,36 @@ const carBuf = [];
 const anyCar = (pred) => { for (const c of cars) if (pred(c)) return true; return false; };
 
 /* ---------- flow ---------- */
-// opts: { level } for a campaign shift, { tutorial } for the guided first run, { sceneLab } for a non-recording sandbox.
+// opts: { level } for a campaign shift, { shiftNo, debugRun } for direct debug testing, { sceneLab } for layout sandbox.
 export function startRush(opts) {
   if (!modelCache.size) { toast('Loading the car collection…'); return; }
   const o = opts && typeof opts === 'object' && !(opts instanceof Event) ? opts : {};
   const isTut = !!o.tutorial;
   const sceneLab = !!o.sceneLab;
-  const lv = isTut ? LEVELS[0] : (LEVELS.find((l) => l.id === o.level) || LEVELS[0]);
-  if (!isTut && !sceneLab) G.lastRushOpts = { level: lv.id };
+  const debugRun = !!o.debugRun && Number.isInteger(o.shiftNo) && o.shiftNo >= 1 && o.shiftNo <= 9999;
+  const shiftNo = debugRun ? o.shiftNo : Number.isInteger(o.shiftNo) && o.shiftNo > LEVELS.length ? o.shiftNo : (LEVELS.find((l) => l.id === o.level)?.id || 1);
+  const endless = shiftNo > LEVELS.length && !isTut && !sceneLab;
+  const authoredId = Number.isInteger(o.level) ? o.level : shiftNo;
+  const lv = isTut ? LEVELS[0] : endless ? generateEndlessShift(shiftNo) : (LEVELS.find((l) => l.id === authoredId) || LEVELS[0]);
+  if (!isTut && !sceneLab) G.lastRushOpts = debugRun ? { shiftNo, debugRun: true } : endless ? { shiftNo } : { level: lv.id };
   closePerkPicker();
   G.mode = 'rush';
   rush.lv = lv;
+  rush.shiftNo = shiftNo;
   applyLevelLayout(lv);
   applyModeHud();
   resetPerks();
   G.score = 0; G.streak = 0; G.sequence = 0; G.shift = 1; G.lives = MAX_LIVES; G.jarLevel = 0; G.wrongThisShift = 0;
   Object.assign(rush, {
-    lv, level: lv.diff, sceneLab, elapsed: 0, chain: 0, meter: 0, mult: 1, maxMult: 1, parked: 0,
+    lv, shiftNo, level: lv.diff, sceneLab, debugRun, tutorialRun: isTut, petFinds: 0, petPets: 0, elapsed: 0, chain: 0, meter: 0, mult: 1, maxMult: 1, parked: 0,
     spawnIn: 1.5, nextSlot: null, nitro: 0, boost: 0, tokenIn: 28, hudT: 0, lastTick: -1,
     fullWarned: false, autoT: 0, delivered: 0, calls: [], arrived: 0, guestTotal: sceneLab ? Infinity : isTut ? 1 : lv.guests, doneT: null, closingNoted: false,
-    waiting: null, inbound: null, pl: null, near: null, rival: null, stallT: 0,
+    waiting: null, inbound: null, queued: [], queueWait: 0, pl: null, near: null, rival: null, stallT: 0,
     picking: false, stats: newRushStats(), endNext: null,
     wedding: 0, vipNext: 0, coffee: 0, perfectStreak: 0, hornCd: 0, doorT: 0, doorman: null,
     enterT: 0, stillT: 0, lastPark: null,
     eventIn: 26 + Math.random() * 10,
-    mini: isTut || sceneLab ? null : (lv.id - 1) % MINI_GOALS.length,
+    mini: isTut || sceneLab || debugRun ? null : (shiftNo - 1) % MINI_GOALS.length,
     perks: Object.fromEntries(RUSH_PERKS.map((p) => [p.key, 0])),
   });
   Object.assign(tutorial, { on: isTut, step: 'key', spawned: false, doneT: 0 });
@@ -116,19 +124,20 @@ export function startRush(opts) {
   playerExit(-8.4, 7.2);
   rush.doorman = spawnFigure('doorman', DOOR.x - 1.4, Math.max(DOOR.z + 1.2, -8.2), 0);   // the lobby doorman, who tips his hat after every hand-off
   rush.doorman.buildingRoute = true;   // he stands on the door step, behind the lot boundary, so he must not be pulled back onto the lot
-  rush.rival = isTut || sceneLab ? null : newRival(lv); // the AI valet is disabled for tutorials and layout playtests
+  rush.rival = isTut ? null : newRival(lv); // tutorials teach alone; Scene Lab keeps the rival for full-level playtesting
   updateRushHUD();
   formatTime();
   audio.musicStart();
   platform.gameplayStart();
   const announce = () => {
     if (isTut) return;
-    if (sceneLab) { toast(`SCENE LAB · SHIFT ${lv.id} · ${lv.name} · NO PROGRESS SAVED`); return; }
-    toast(`SHIFT ${lv.id} · ${lv.name} · ${lv.guests} guests · beat the rival!`);
+    if (sceneLab) { toast(`SCENE LAB · ${lv.name} · NO PROGRESS SAVED`); return; }
+    if (debugRun) { toast(`DEBUG TEST · SHIFT ${shiftNo} · NO PROGRESS SAVED`); return; }
+    toast(`SHIFT ${shiftNo} · ${lv.name}${lv.challengeName ? ` · ${lv.challengeName}` : ''} · ${lv.guests} guests · beat the rival!`);
     if (rush.mini !== null) coach(`🎯 Mini-goal: ${MINI_GOALS[rush.mini].text}`, 6000);
   };
   // Shift 1 and the tutorial start at once; every later shift opens with the boon picker, with the clock frozen.
-  if (!isTut && !sceneLab && lv.id >= 2) { platform.gameplayStop(); offerShiftIntro(announce); }
+  if (!isTut && !sceneLab && shiftNo >= 2) { platform.gameplayStop(); offerShiftIntro(announce); }
   else announce();
 }
 
@@ -158,6 +167,7 @@ export function endRush(cleared = false) {
   ui.time.classList.remove('low');
 
   const lv = rush.lv;
+  const debugRun = rush.debugRun;
   const clearBonus = cleared ? 20 + Math.floor(G.seconds) : 0;   // finishing early pays
   G.score += clearBonus;
   const st = rush.stats;
@@ -169,30 +179,65 @@ export function endRush(cleared = false) {
   const margin = you - rvN;
   const dg = duelGoals(lv);
   const stars = duelStars(lv, margin);
-  if (stars >= 3) platform.happyTime();
+  if (stars >= 3 && !rush.debugRun) platform.happyTime();
   const mini = rush.mini !== null && rush.mini !== undefined ? MINI_GOALS[rush.mini] : null;
   const miniDone = !!mini && mini.done(st, rush);
   let xp = Math.round(G.score / 8) + rush.parked * 3 + rush.delivered * 6 + stars * 30 + (miniDone ? 25 : 0);
-  const info = recordLevel(lv, G.score, stars);
+  const shiftNo = rush.shiftNo || lv.id;
+  const endless = shiftNo > LEVELS.length;
+  const info = debugRun
+    ? { stars, prevStars: 0, prevBest: 0, newBest: false, firstClear: false, unlockedNext: null, best: 0 }
+    : endless
+      ? recordEndlessShift(shiftNo, G.score, stars, { venueId: lv.id, seed: lv.seed })
+      : recordLevel(lv, G.score, stars);
+  if (info.firstClear && shiftNo === LEVELS.length) info.unlockedNext = { id: LEVELS.length + 1, name: 'Endless Service' };
+  const coinReward = debugRun || rush.sceneLab || rush.tutorialRun ? null : calculateCoinReward({
+    parked: rush.parked,
+    delivered: rush.delivered,
+    stars,
+    prevStars: info.prevStars,
+    crashes: st.crashes,
+    guestsLost: st.guestsLost,
+    keysLost: st.keysLost,
+    perfects: st.perfects,
+    cleared,
+    firstClear: info.firstClear,
+  });
+  if (coinReward?.total) addCoins(coinReward.total);
   if (info.firstClear) xp += 40;
-  submitScore('shift' + lv.id, G.score);
-  const prog = addXp(xp);
-  logRun({
-    shift: lv.id, score: G.score, stars, cleared,
+  if (!debugRun) submitScore(endless ? 'endless' : 'shift' + lv.id, G.score);
+  const playerLevel = levelInfo().level;
+  const prog = debugRun
+    ? { gained: 0, before: playerLevel, after: playerLevel, unlocked: [] }
+    : addXp(xp);
+  if (!debugRun) logRun({
+    shift: shiftNo, shiftNo, venueId: lv.id, seed: lv.seed || null, endless, score: G.score, stars, cleared,
     secsLeft: Math.round(G.seconds), secsTotal: lv.secs, parked: rush.parked, delivered: rush.delivered,
     you, rival: rvN, margin,
     crashes: st.crashes, guestsLost: st.guestsLost, keysLost: st.keysLost, maxMult: rush.maxMult,
     boon: st.perks.join(''), miniDone,
   });
-  const next = stars >= 1 && LEVELS[lv.id] ? { level: lv.id + 1 } : null;   // LEVELS[id] is the following shift
+  const next = stars < 1 ? null : shiftNo < LEVELS.length
+    ? { level: shiftNo + 1, name: LEVELS[shiftNo].name, ...(debugRun ? { debugRun: true, shiftNo: shiftNo + 1 } : {}) }
+    : { shiftNo: shiftNo + 1, name: generateEndlessShift(shiftNo + 1).name, ...(debugRun ? { debugRun: true } : {}) };
   rush.endNext = next || G.lastRushOpts;
   armResultsKeys();
 
-  showShiftResults({ lv, st, mini, miniDone, cleared, clearBonus, you, rvN, margin, dg, stars, info, prog, next }, {
-    next: next ? () => withAd(() => startRush(next)) : null,
-    again: () => withAd(() => startRush(G.lastRushOpts)),
+  let petCard = null, afford = null;
+  if (!debugRun && !rush.sceneLab && !rush.tutorialRun) {
+    const equipped = companionById(save.equippedCompanion);
+    const bond = equipped ? addBond(equipped.id, stars ? 2 : 1) : null;
+    if (bond) {
+      const tier = bondTier(bond.after), lines = equipped.voice[stars ? 'win' : 'lose'];
+      petCard = { icon: equipped.icon, name: equipped.name, line: lines[Math.floor(Math.random() * lines.length)], gain: bond.after - bond.before, bond: bond.after, tier, perk: BOND_PERKS[tier], tierUp: tier > bondTier(bond.before) };
+    }
+    afford = COMPANIONS.find((pet) => !save.ownedCompanions.includes(pet.id) && pet.price <= save.coins) || null;
+  }
+  showShiftResults({ lv, shiftNo, st, mini, miniDone, cleared, clearBonus, you, rvN, margin, dg, stars, info, prog, next, coinReward, coinBalance: save.coins, pet: petCard, afford }, {
+    next: next ? () => debugRun ? startRush(next) : withAd(() => startRush(next)) : null,
+    again: () => debugRun ? startRush(G.lastRushOpts) : withAd(() => startRush(G.lastRushOpts)),
     // Optional bonus: watch a video, get this shift's XP a second time. Granted only if the ad finished; XP is never needed to progress.
-    reward: {
+    reward: debugRun ? null : {
       state: platform.rewardedState(),
       xp: prog.gained,
       claim: (done) => platform.rewardedAd(() => audio.pause(true), (ok, error) => {
@@ -206,18 +251,48 @@ export function endRush(cleared = false) {
 }
 
 // A guest's car arrives on its own and stops at the drop-off. Nobody drives it but you.
-function rushSpawn() {
+function queueHoldPoint(index) {
+  if (rush.lv.id === 4) {
+    const road = coneAlleyArrivalRoute()[0];
+    return { x: road.x, z: DROPOFF.z - DROP_QUEUE_SPACING * (index + 1), yaw: 0 };
+  }
+  return { x: -14 - index * DROP_QUEUE_SPACING, z: DROPOFF.z, yaw: Math.PI / 2 };
+}
+
+function rushSpawn(queueing = false) {
   const free = openSlots().filter((s) => !s.car && !anyCar((c) => c.slot === s));   // a bay a car is still driving to counts as taken
-  if (!free.length) return false;
-  const slot = rush.nextSlot && !rush.nextSlot.car ? rush.nextSlot : free[Math.floor(Math.random() * free.length)];
+  if (!free.length && !queueing) return false;
+  const slot = free.length
+    ? (rush.nextSlot && free.includes(rush.nextSlot) ? rush.nextSlot : free[Math.floor(Math.random() * free.length)])
+    : null;
   const car = makeRandomCar();
   car.slot = slot;
   car.tag.visible = false;             // no ID tags in this mode
   car.arriving = true;
-  rush.inbound = car;
+  if (queueing) {
+    car.queueing = true;
+    car.queued = true;
+    car.queuedVehicle = true;
+    car.queuedAtHolding = false;
+    rush.queued.push(car);
+  } else rush.inbound = car;
   rush.arrived++;
-  if (rush.lv.id === 4) {
-    car.arrivalRoute = coneAlleyArrivalRoute();
+  if (queueing) {
+    const index = rush.queued.length - 1;
+    const hold = queueHoldPoint(index);
+    car.arrivalRoute = [hold];
+    car.arrivalRouteIndex = 0;
+    if (rush.lv.id === 4) {
+      const road = coneAlleyArrivalRoute()[0];
+      const startZ = index === 0 ? road.z : hold.z - DROP_QUEUE_SPACING;
+      placeCar(car, hold.x, startZ, 0);
+    } else {
+      const startX = index === 0 ? -16.3 : hold.x - DROP_QUEUE_SPACING;
+      placeCar(car, startX, hold.z, Math.PI / 2);
+    }
+  } else if (rush.lv.id === 4) {
+    const route = coneAlleyArrivalRoute();
+    car.arrivalRoute = route;
     car.arrivalRouteIndex = 0;
     car.exitRoute = coneAlleyExitRoute();
     placeCar(car, car.arrivalRoute[0].x, car.arrivalRoute[0].z, car.arrivalRoute[0].yaw);
@@ -266,12 +341,13 @@ export function rushParked(car, bay, q, perfect) {
   rush.autoT = 0;
 
   const s = worldToScreen(bay.x, bay.z, 1.2);
-  popScore(`${perfect ? 'PERFECT ' : ''}+$${tip}`, s.x, s.y);
+  popScore(`${perfect ? 'PERFECT ' : ''}+${tip}`, s.x, s.y);
   if (perfect) {
     bubble(rline(LINES.park), bay.x, bay.z, 2.4);
+    companionReact(activePet(), rush.mult >= 3 && rush.mult > prevMult ? 'combo' : 'perfect');
     if (rush.stats.perfects % 3 === 0) {   // every third perfect park fills the tip jar
       G.score += 10;
-      popScore('🪙 TIP JAR +$10', s.x, s.y - 30, '#ffd34a');
+      popScore('SCORE BONUS +10', s.x, s.y - 30, '#ffd34a');
       audio.play('jar');
     }
   }
@@ -300,7 +376,8 @@ export function rushBump(car) {
   popScore('CRASH', s.x, s.y, '#ff6b5e');
   rush.perfectStreak = 0;
   bubble(rline(LINES.bad), car.x, car.z, 2.2);
-  if (car.special === 'vintage') { G.score = Math.max(0, G.score - 10); popScore('VINTAGE DAMAGE −$10', s.x, s.y - 28, '#ff6b5e'); }
+  companionReact(activePet(), 'bump');
+  if (car.special === 'vintage') { G.score = Math.max(0, G.score - 10); popScore('VINTAGE DAMAGE −10', s.x, s.y - 28, '#ff6b5e'); }
 }
 
 /* ---------- you are the valet: on foot, in a car, and guest calls (Rush Hour) ---------- */
@@ -360,7 +437,12 @@ export function playerExit(x, z) {
   pl.mode = 'foot';
   pl.x = x; pl.z = z; pl.yaw = 0;
   if (pl.fig) removeFigure(pl.fig);
-  pl.fig = spawnFigure('valet', x, z, 0);
+  const pet = pl.companionRig || null;
+  pl.fig = spawnFigure('valet', x, z, 0, !pet);
+  if (pet) {
+    companionExitCar(pl.fig, pet);
+    pl.companionRig = null;
+  }
   return pl.fig;
 }
 
@@ -378,7 +460,7 @@ function updateFoot(dt) {
   const kx = THREE.MathUtils.clamp((keys.has('ArrowRight') || keys.has('d') ? 1 : 0) - (keys.has('ArrowLeft') || keys.has('a') ? 1 : 0) + touchInput.walkX, -1, 1);
   const kz = THREE.MathUtils.clamp((keys.has('ArrowDown') || keys.has('s') ? 1 : 0) - (keys.has('ArrowUp') || keys.has('w') ? 1 : 0) + touchInput.walkY, -1, 1);
   const len = Math.hypot(kx, kz);
-  const sp = (rush.nitro > 0 ? 7 : 4.8) * (rush.coffee > 0 ? 1.35 : 1) * (1 + 0.12 * rush.perks.legs);
+  const sp = (rush.nitro > 0 ? 7 : PLAYER_RUN_SPEED) * (rush.coffee > 0 ? 1.35 : 1) * (1 + 0.12 * rush.perks.legs);
   if (len > 0) {
     pl.x += kx / len * sp * dt;
     pl.z += kz / len * sp * dt;
@@ -465,6 +547,8 @@ export function rushInteract() {
 
 function enterCar(car) {
   const pl = rush.pl;
+  const pet = pl.fig ? companionEnterCar(pl.fig, car) : null;
+  if (pet) pl.companionRig = pet;
   if (pl.fig) { poof(pl.fig); pl.fig = null; }
   pl.mode = 'drive';
   rush.near = null;
@@ -533,11 +617,13 @@ function stepArrivalRoute(c, dt) {
     arrived = nextX >= DROPOFF.x - 0.02;
   }
   const peopleWithRightOfWay = otherPeople(null).filter((p) => p.fig?.role === 'valet' || p.fig?.role === 'rival');
-  if (carPathBlocked(c, nextX, nextZ, nextYaw, cars, 0.08)
+  const carsBlocking = carPathBlocked(c, nextX, nextZ, nextYaw, cars, 0.08);
+  const queueBlocking = carsBlocking && carPathBlocked(c, nextX, nextZ, nextYaw, [...cars].filter((other) => other.queuedVehicle), 0.08);
+  if (carsBlocking
     || carPathHitsCircle(c, nextX, nextZ, nextYaw, [...G.colliders, ...peopleWithRightOfWay], 0.02)) {
     c.speed = c.vx = c.vz = 0;                 // arrivals wait for active valet traffic to clear (but not forever)
     c.blockT = (c.blockT || 0) + dt;
-    if (c.blockT < 2.5) return false;
+    if (c.queuedVehicle || queueBlocking || c.blockT < 2.5) return false;
   } else c.blockT = 0;
   const oldX = c.x, oldZ = c.z;
   c.x = nextX; c.z = nextZ; c.yaw = nextYaw;
@@ -555,11 +641,13 @@ function stepArrivalRoll(c, dt) {
   if (!c.arrivalPlan) c.arrivalPlan = buildPlan(c, [{ x: DROPOFF.x, z: c.z }], { v0: 4.5 });
   const movers = [...cars].filter((o) => o !== c && !o.parked);
   const people = otherPeople(null).filter((p) => p.fig?.role === 'valet' || p.fig?.role === 'rival');
+  const queueMovers = movers.filter((o) => o.queuedVehicle);
   const blocked = (x, z, yaw) => carPathBlocked(c, x, z, yaw, movers, 0.08);
+  const queueBlocked = (x, z, yaw) => carPathBlocked(c, x, z, yaw, queueMovers, 0.08);
   const nearPerson = (x, z, yaw) => carPathHitsCircle(c, x, z, yaw, people, 0.02);
   c.arrivalGhostT = Math.max(0, (c.arrivalGhostT || 0) - dt);
-  const state = stepDrive(c, c.arrivalPlan, dt, { maxSpeed: 5, blocked: c.arrivalGhostT > 0 ? null : blocked, slow: nearPerson, fx: !reduceMotion });
-  if (state === 'blocked' && c.arrivalPlan.waitT > 1.5) c.arrivalGhostT = 1.0;   // arrivals wait for another car, but not for long
+  const state = stepDrive(c, c.arrivalPlan, dt, { maxSpeed: 5, blocked: c.arrivalGhostT > 0 && !c.queuedVehicle ? queueBlocked : blocked, slow: nearPerson, fx: !reduceMotion });
+  if (state === 'blocked' && !c.queuedVehicle && c.arrivalPlan.waitT > 1.5 && !queueBlocked(c.x, c.z, c.yaw)) c.arrivalGhostT = 1.0;   // queued cars always respect spacing, even during the ordinary arrival fallback
   c.root.position.set(c.x, 0.045, c.z);
   c.root.rotation.y = c.yaw;
   if (state !== 'done') return false;
@@ -574,8 +662,17 @@ function stepArrive(c, dt) {
   c.arrivalRoute = null;
   c.arrivalRouteIndex = 0;
   c.speed = c.vx = c.vz = 0;
+  if (c.queueing) {
+    c.arriving = false;
+    c.queueing = false;
+    c.queued = true;
+    c.queuedAtHolding = true;
+    return;
+  }
+  c.queuedVehicle = false;
   rush.inbound = null;
   rush.waiting = c;
+  rush.queueWait = 0;
   c.waiting = true;
   c.waitLeft = keyWait();
   addMark(c, 'key', 0xffc247);
@@ -602,17 +699,68 @@ function keyExpired() {
   c.exit = true;
   c.exitLane = EXIT_LANE_FRONT;
   rush.stats.keysLost++;
+  companionReact(activePet(), 'bump');
   G.score = Math.max(0, G.score - 15);
   loseCombo();
   rush.spawnIn = 3.0;
   audio.play('bad');
   if (!reduceMotion) { G.shake = 0.4; G.wrongFlash = 0.4; }
-  popScore('CAR LEFT  −$15', innerWidth / 2, Math.max(150, innerHeight * 0.3), '#ff6b5e');
-  toast('😤 Nobody took their keys. The guest drove off. −$15 · combo lost');
+  popScore('CAR LEFT  −15', innerWidth / 2, Math.max(150, innerHeight * 0.3), '#ff6b5e');
+  toast('😤 Nobody took their keys. The guest drove off. −15 points · combo lost');
 }
 
 function arrivalTick(dt) {
-  if (rush.waiting || rush.inbound) return;
+  if (rush.waiting) {
+    // Build a traffic line gradually when the curb car is left waiting.
+    rush.queueWait += dt;
+    if (!tutorial.on && rush.queued.length < 4 && rush.arrived < rush.guestTotal && rush.queueWait >= 6) {
+      const blocked = anyCar((c) => c !== rush.waiting && !rush.queued.includes(c) && !(c.parked && c.slot)
+        && (Math.hypot(c.x - DROPOFF.x, c.z - DROPOFF.z) < 4.2 || Math.hypot(c.x + 16.3, c.z - DROPOFF.z) < 3.5));
+      if (!blocked && rushSpawn(true)) rush.queueWait = 0;
+    }
+    return;
+  }
+  if (rush.inbound) return;
+  if (rush.queued.length) {
+    const queued = rush.queued[0];
+    if (!queued.queuedAtHolding) return;
+    const blocked = anyCar((c) => c !== queued && !rush.queued.includes(c) && !(c.parked && c.slot)
+      && (Math.hypot(c.x - DROPOFF.x, c.z - DROPOFF.z) < 4.2 || Math.hypot(c.x + 16.3, c.z - DROPOFF.z) < 3.5));
+    if (blocked) return;
+    if (!queued.slot) {
+      const free = openSlots().filter((s) => !s.car && !anyCar((c) => c !== queued && c.slot === s));
+      if (!free.length) return;
+      queued.slot = rush.nextSlot && free.includes(rush.nextSlot) ? rush.nextSlot : free[Math.floor(Math.random() * free.length)];
+      const rest = free.filter((s) => s !== queued.slot);
+      rush.nextSlot = rest.length && rush.arrived < rush.guestTotal ? rest[Math.floor(Math.random() * rest.length)] : null;
+    }
+    rush.queued.shift();
+    queued.queued = false;
+    queued.queuedAtHolding = false;
+    queued.arriving = true;
+    rush.inbound = queued;
+    if (rush.lv.id === 4) {
+      queued.arrivalRoute = coneAlleyArrivalRoute().slice(1);
+      queued.arrivalRouteIndex = 0;
+    } else {
+      queued.arrivalRoute = null;
+      queued.arrivalPlan = null;
+    }
+    // Close the gaps in the line while its first car advances to the drop-off.
+    rush.queued.forEach((car, index) => {
+      const hold = queueHoldPoint(index);
+      if (Math.hypot(car.x - hold.x, car.z - hold.z) < 0.3) {
+        car.queuedAtHolding = true;
+        return;
+      }
+      car.arriving = true;
+      car.queueing = true;
+      car.queuedAtHolding = false;
+      car.arrivalRoute = [hold];
+      car.arrivalRouteIndex = 0;
+    });
+    return;
+  }
   if (rush.arrived >= rush.guestTotal) return;   // everyone has arrived: now it is about emptying the lot
   if (tutorial.on && tutorial.spawned) return;
   rush.spawnIn -= dt;
@@ -732,8 +880,9 @@ function deliverCar() {
   car.exitIgnoreFigure = playerExit(spots.valet.x, spots.valet.z);
 
   const s = worldToScreen(car.x, car.z, 1.4);
-  popScore(`${quick ? 'QUICK ' : ''}HAND-OFF +$${tip}`, s.x, s.y);
-  bubble(Math.random() < 0.4 ? `💵 Left $${5 + Math.floor(Math.random() * 6)} under the wiper` : rline(LINES.hand), car.x, car.z, 2.4);
+  popScore(`${quick ? 'QUICK ' : ''}HAND-OFF +${tip}`, s.x, s.y);
+  bubble(Math.random() < 0.4 ? 'Left a generous tip under the wiper' : rline(LINES.hand), car.x, car.z, 2.4);
+  companionReact(activePet(), 'hand');
   if (rush.pl) rush.pl.celebT = 1.2;
   if (rush.doorman) { rush.doorman.anim = 'wave'; rush.doorT = 1.3; }   // the doorman tips his hat
   if (!tutorial.on) {
@@ -760,12 +909,13 @@ function failCall(call) {
   const wasDriving = call.state === 'driving' && G.activeCar === car;
   endCall(call);
   rush.stats.guestsLost++;
+  companionReact(activePet(), 'bump');
   G.score = Math.max(0, G.score - 20);
   loseCombo();
   audio.play('bad');
   if (!reduceMotion) { G.shake = 0.5; G.wrongFlash = 0.6; }
-  popScore('GUEST LEFT  −$20', innerWidth / 2, Math.max(150, innerHeight * 0.3), '#ff6b5e');
-  toast('😤 The guest gave up waiting. −$20 · combo lost');
+  popScore('GUEST LEFT  −20', innerWidth / 2, Math.max(150, innerHeight * 0.3), '#ff6b5e');
+  toast('😤 The guest gave up waiting. −20 points · combo lost');
   if (wasDriving) {
     // You are thrown out; the car heads for the exit on its own. It uses one of the two clear lanes so it never
     // drives through the parked rows.

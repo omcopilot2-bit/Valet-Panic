@@ -1,12 +1,14 @@
 // The rival valet: an AI opponent that races you for the same cars. Split out of shifts.js; it only reads and writes the shared `rush` / `cars` state.
-import { buildPlan, clearanceFn, DRIVER, routeAround, stepDrive } from './autodrive.js';
-import { HANDOFF, PARKED_HALF, reduceMotion } from './config.js';
-import { carPathBlocked, carPathHitsCircle } from './collision.js';
+import { buildPlan, clearanceFn, DRIVER, routeAround } from './autodrive.js';
+import { HANDOFF, HANDOFF_YAW, PARKED_HALF, PLAYER_RUN_SPEED, reduceMotion } from './config.js';
+import { carPathHitsCircle } from './collision.js';
+import { driveRival, newNav } from './rivalnav.js';
 import { audio, bubble, parkYaw, popScore, worldToScreen } from './core.js';
 import { ringBurst } from './fx.js';
-import { otherPeople, poof, pushFromObstacles, pushFromPeople, spawnFigure, walkTo } from './people.js';
-import { approachPoint, deliverRoute, footRoute, grabRadius, parkRoute } from './routes.js';
+import { activePet, companionReact, otherPeople, poof, pushFromObstacles, pushFromPeople, spawnFigure, walkTo } from './people.js';
+import { approachPoint, deliverRoute, grabRadius, parkRoute } from './routes.js';
 import { cars, G, rush, slots, tutorial } from './state.js';
+import { setCarFrontSteer } from './car-visuals.js';
 
 import { boardCar, clearMark, endCall, handoffSpots, rline, rushLeaveDelay } from './shifts.js';
 import { updateRushHUD } from './hud.js';
@@ -43,14 +45,6 @@ function obstaclesFor(car) {
   ];
 }
 
-// The part of a route still to drive: from the node nearest the car on (a replan must not restart the manoeuvre from scratch).
-function remainingRoute(car, route) {
-  let best = 0, bestD = Infinity;
-  route.forEach((n, i) => { const d = Math.hypot(n.x - car.x, n.z - car.z); if (d < bestD) { bestD = d; best = i; } });
-  if (bestD < 0.8 && best < route.length - 1) best++;
-  return route.slice(best);
-}
-
 // A smooth, drivable plan from where the car is now through the route (see autodrive.js).
 function planDrive(car, route) {
   const obstacles = obstaclesFor(car);
@@ -63,7 +57,7 @@ export function newRival(lv) {
     fig: spawnFigure('rival', RIVAL_HOME.x, RIVAL_HOME.z, 0),
     x: RIVAL_HOME.x, z: RIVAL_HOME.z, state: 'idle',   // idle | walk | drive
     think: 0.6, stun: 0, target: null, path: [], recheck: 0.4,
-    walk: 3.4 + d * 0.17,                              // run speed (you run at 4.8)
+    walk: PLAYER_RUN_SPEED,                            // matches the player's base on-foot run speed
     drive: 3.0 + d * 0.15,                             // driving speed (you top out at 4.4)
     react: Math.max(0.35, 1.6 - d * 0.12),             // seconds he takes to notice a new job
     parked: 0, delivered: 0,
@@ -71,6 +65,17 @@ export function newRival(lv) {
 }
 
 const rivalAvail = (t) => (t.kind === 'park' ? rush.waiting === t.car && t.car.waiting : rush.calls.includes(t.call) && t.call.state === 'waiting');
+
+function rivalFootRoute(rv, target) {
+  const obstacles = [
+    ...G.colliders.filter((o) => !o.disabled),
+    ...slots.filter((s) => s.closed && !s.car).map((s) => ({ x: s.x, z: s.z, r: 1.5 })),
+    ...[...cars].filter((car) => car !== rv.target?.car).map((car) => ({ x: car.x, z: car.z, r: 1.55 })),
+    ...otherPeople(rv.fig).filter((p) => p.fig?.role === 'valet' || p.fig?.role === 'rival').map((p) => ({ x: p.x, z: p.z, r: p.r + 0.2 })),
+  ];
+  const path = routeAround(rv, [{ x: target.x, z: target.z }], obstacles);
+  return path.map((p) => [p.x, p.z]);
+}
 
 // Picks the job he can win: the shortest trip, with a bonus for waiting guests (they cost points when they leave)
 // and for jobs about to expire, and a penalty for cars you are clearly closer to (unless nothing else is left).
@@ -85,7 +90,7 @@ function rivalPickJob(rv) {
     const mine = Math.hypot(a.x - rv.x, a.z - rv.z) / rv.walk;
     let s = mine - (t.kind === 'deliver' ? 0.8 : 0) - (t.urgent ? 1.2 : 0);
     if (pl) {
-      const yours = Math.hypot(a.x - pl.x, a.z - pl.z) / 4.8;
+      const yours = Math.hypot(a.x - pl.x, a.z - pl.z) / PLAYER_RUN_SPEED;
       if (yours < mine * 0.7) s += 4;                // you would get there first: go for something else
     }
     if (s < bs) { bs = s; best = t; }
@@ -104,9 +109,10 @@ export function updateRival(dt) {
     const best = rivalPickJob(rv);
     if (!best) { rv.think = 0.2; return; }
     rv.target = best;
-    rv.path = footRoute(rv, approachPoint(best.kind, best.car));
+    rv.path = rivalFootRoute(rv, approachPoint(best.kind, best.car));
     rv.state = 'walk';
     rv.recheck = 0.4;
+    rv.stuckT = 0;
   }
   const t = rv.target;
   if (!t || !rivalAvail(t)) {                       // you got there first (or the guest left): look for something else
@@ -120,7 +126,8 @@ export function updateRival(dt) {
     const better = rivalPickJob(rv);
     if (better && better !== t && better.car !== t.car) {
       rv.target = better;
-      rv.path = footRoute(rv, approachPoint(better.kind, better.car));
+      rv.path = rivalFootRoute(rv, approachPoint(better.kind, better.car));
+      rv.stuckT = 0;
       return;
     }
   }
@@ -137,12 +144,18 @@ export function updateRival(dt) {
   }
   // Check the intended approach before separation pushes can nudge him just beyond the grab radius.
   if (Math.hypot(rv.x - t.car.x, rv.z - t.car.z) <= grabRadius(t.kind) + 0.35) { rivalTake(t); return; }
+  const moved = Math.hypot(rv.x - oldX, rv.z - oldZ);
+  rv.stuckT = p && moved < Math.min(0.04, rv.walk * dt * 0.18) ? (rv.stuckT || 0) + dt : 0;
+  if (rv.stuckT > 0.4) {
+    rv.path = rivalFootRoute(rv, approachPoint(t.kind, t.car));
+    rv.stuckT = 0;
+  }
   rv.fig.root.position.set(rv.x, 0.02, rv.z);
-  rv.fig.anim = Math.hypot(rv.x - oldX, rv.z - oldZ) > 0.02 ? 'run' : 'idle';
+  rv.fig.anim = moved > 0.02 ? 'run' : 'idle';
   if (!rv.path.length) {
     // If contact resolution kept him a step short, make another short approach instead of idling in front of the car.
     if (Math.hypot(rv.x - t.car.x, rv.z - t.car.z) <= grabRadius(t.kind) + 0.75) { rivalTake(t); return; }
-    rv.path = footRoute(rv, approachPoint(t.kind, t.car));
+    rv.path = rivalFootRoute(rv, approachPoint(t.kind, t.car));
     rv.fig.anim = 'idle';
   }
 }
@@ -157,48 +170,42 @@ function rivalTake(t) {
   if (t.kind === 'park') {
     rush.waiting = null;
     car.waiting = false;
-    rush.spawnIn = 3 + rush.lv.gap * 4;
+    // Keep the drop-off lane clear while the rival completes a reverse parking manoeuvre.
+    rush.spawnIn = 7 + rush.lv.gap * 4;
     car.vipActive = false;
     const route = parkRoute(s, parkYaw(s));
-    car.rivalDrive = { kind: 'park', route, plan: planDrive(car, route), speed: rv.drive * RIVAL_PACE, waitT: 0, ghostT: 0, replanT: 0, age: 0 };
+    const goal = { x: s.x, z: s.z, yaw: parkYaw(s), tol: 0.5, yawTol: 0.4 };
+    car.rivalDrive = { kind: 'park', goal, plan: planDrive(car, route), nav: newNav(), speed: rv.drive * RIVAL_PACE, age: 0 };
   } else {
     t.call.state = 'rival';
     t.call.slot = s;
     const route = deliverRoute(s, car.yaw);
-    car.rivalDrive = { kind: 'deliver', call: t.call, route, plan: planDrive(car, route), speed: rv.drive * RIVAL_PACE, waitT: 0, ghostT: 0, replanT: 0, age: 0 };
+    const goal = { x: HANDOFF.x, z: HANDOFF.z, yaw: HANDOFF_YAW, tol: 0.6, yawTol: 0.8 };
+    car.rivalDrive = { kind: 'deliver', call: t.call, goal, plan: planDrive(car, route), nav: newNav(), speed: rv.drive * RIVAL_PACE, age: 0 };
     if (s) s.car = null;
     car.slot = null;
     car.parked = false;
     car.snap = null;
   }
   bubble(rline(RIVAL_LINES), car.x, car.z, 2.4);
+  companionReact(activePet(), 'rival');
   audio.play('honk', 0, 'beep');
 }
 
 export function stepRivalCar(c, dt) {
   const rd = c.rivalDrive;
   rd.age += dt;
-  // The route already goes round every prop and parked car, so only things that MOVE can stop him: other cars on the move.
-  // Valets on foot only make him crawl (cars push walkers aside), so a figure standing beside the car never traps it in a tight spot.
-  const movers = [...cars].filter((o) => o !== c && !o.parked);
+  // Level props and closed bays are solid; every other car is something to drive round (see rivalnav.js).
+  const props = [...G.colliders.filter((o) => !o.disabled), ...slots.filter((s) => s.closed).map((s) => ({ x: s.x, z: s.z, r: Math.hypot(PARKED_HALF.x, PARKED_HALF.z) }))];
+  const world = { props, cars: [...cars].filter((o) => o !== c) };
   const people = otherPeople(null).filter((p) => p.fig?.role === 'valet' || p.fig?.role === 'rival');
-  const blocked = (x, z, yaw) => carPathBlocked(c, x, z, yaw, movers, 0.08);
   const nearPerson = (x, z, yaw) => carPathHitsCircle(c, x, z, yaw, people, 0.02);
-  rd.ghostT = Math.max(0, rd.ghostT - dt);
-  rd.replanT = Math.max(0, rd.replanT - dt);
-  const state = stepDrive(c, rd.plan, dt, { maxSpeed: rd.speed, driver: RIVAL_DRIVER, blocked: rd.ghostT > 0 ? null : blocked, slow: nearPerson, fx: !reduceMotion });
-  if (state === 'blocked') {
-    rd.waitT = rd.plan.waitT;
-    // Another car is in the way: he stops. After a moment he looks for a way round (from where he is, through the rest of the route),
-    // and after a second more he eases through anyway, so the duel can never deadlock.
-    if (rd.waitT > 0.45 && !rd.replanT) {
-      rd.plan = planDrive(c, remainingRoute(c, rd.route));
-      rd.replanT = 1.0;
-    }
-    if (rd.waitT > 1.5) rd.ghostT = 1.2;
-  }
+  const yawBefore = c.yaw;
+  const state = driveRival(c, rd, rd.nav, world, dt, { goal: rd.goal, maxSpeed: rd.speed, driver: RIVAL_DRIVER, slow: nearPerson, fx: !reduceMotion });
   c.root.position.set(c.x, 0.045, c.z);
   c.root.rotation.y = c.yaw;
+  const turnRate = Math.atan2(Math.sin(c.yaw - yawBefore), Math.cos(c.yaw - yawBefore)) / Math.max(dt, 0.001);
+  setCarFrontSteer(c, turnRate * 0.22);
   if (state === 'done' || rd.age > 45) finishRivalCar(c);   // a drive can never take forever
 }
 

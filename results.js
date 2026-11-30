@@ -1,7 +1,7 @@
 // The end-of-shift results card (stars, goals, breakdown, highlights, next / replay buttons). It only builds HTML from the numbers
 // endRush() hands it, and calls back through `go` so it never needs to import the game loop.
 import { LEVELS } from './config.js';
-import { adviceFor, levelBlock, showCard, showLevelSelect, showTitle } from './menus.js';
+import { adviceFor, levelBlock, showCard, showCompanionShop, showLevelSelect, showTitle } from './menus.js';
 import { levelBest, levelInfo } from './progress.js';
 import { G, rush } from './state.js';
 
@@ -40,16 +40,17 @@ function claimReward(rw) {
 }
 
 export function showShiftResults(r, go) {
-  const { lv, st, mini, miniDone, cleared, clearBonus, you, rvN, margin, dg, stars, info, prog, next } = r;
+  const { lv, shiftNo = lv.id, st, mini, miniDone, cleared, clearBonus, you, rvN, margin, dg, stars, info, prog, next, coinReward, coinBalance, pet, afford } = r;
   const lost = st.guestsLost + st.keysLost;
   const goals = [['★ Beat the rival', dg[0]], ['★★ Win by ' + dg[1], dg[1]], ['★★★ Win by ' + dg[2], dg[2]]].map(([t, g]) => `<span class="${margin >= g ? 'hit' : ''}">${t}</span>`).join('');
   const toNext = stars < 3 ? `<p class="delta ${stars ? 'up' : 'down'}">${dg[stars] - margin} more car${dg[stars] - margin === 1 ? '' : 's'} of lead for ${'★'.repeat(stars + 1)}</p>` : '<p class="delta up">Perfect shift! Maximum stars.</p>';
-  const best = levelBest(lv.id);
-  const bestNote = info.newBest && info.prevBest > 0 ? `<p class="delta up">▲ New best for this shift: +$${G.score - info.prevBest}</p>`
-    : stars >= 3 && info.prevBest > G.score ? `<p class="delta down">$${info.prevBest - G.score} short of your best</p>` : '';
+  const best = shiftNo > LEVELS.length ? info.best : levelBest(lv.id);
+  const bestNote = info.newBest && info.prevBest > 0 ? `<p class="delta up">▲ New best for this shift: +${G.score - info.prevBest} points</p>`
+    : stars >= 3 && info.prevBest > G.score ? `<p class="delta down">${info.prevBest - G.score} points short of your best</p>` : '';
   const unlock = info && info.unlockedNext
     ? `<div class="unlock">🔓 Shift ${info.unlockedNext.id} unlocked: ${info.unlockedNext.name}</div>` : '';
-  const nextLv = next ? LEVELS[lv.id] : null;
+  const nextLv = next ? (next.name ? next : LEVELS.find((entry) => entry.id === next.level)) : null;
+  const nextLabel = next && next.shiftNo ? `Shift ${next.shiftNo} · ${next.name}` : nextLv ? nextLv.name : '';
   const hl = [];
   if (st.bestStreak >= 2) hl.push(`<span>🎯 Perfect streak: ${st.bestStreak}</span>`);
   if (st.fastest !== null) hl.push(`<span>⚡ Fastest hand-off: ${Math.max(1, Math.round(st.fastest))}s</span>`);
@@ -61,18 +62,21 @@ export function showShiftResults(r, go) {
 
   showCard(`
     <div class="res"><div class="res-side">
-    <div class="hero-eyebrow">SHIFT ${lv.id} · ${lv.name.toUpperCase()}</div>
+    <div class="hero-eyebrow">SHIFT ${shiftNo} · ${lv.name.toUpperCase()}${lv.challengeName ? ` · ${lv.challengeName.toUpperCase()}` : ''}</div>
     <h1 style="font-size:clamp(34px,6vw,48px)">${stars ? 'You <em>win!</em>' : margin === 0 ? 'Dead <em>heat.</em>' : 'Rival <em>wins.</em>'}</h1>
     <div class="stars" aria-label="${stars} of 3 stars">${[1, 2, 3].map((i) => `<span class="${i <= stars ? 'on' : ''}" style="--i:${i}">★</span>`).join('')}</div>
     <div class="goals">${goals}</div>
     <p class="delta ${margin > 0 ? 'up' : 'down'}">You ${you} · Rival ${rvN}${margin === 0 ? ' · a tie is not a win' : ''}</p>
-    ${cleared ? `<p class="delta up">Every guest served · clean-lot bonus +$${clearBonus}</p>` : '<p class="delta down">Time ran out with cars still in the lot</p>'}
+    ${cleared ? `<p class="delta up">Every guest served · clean-lot bonus +${clearBonus} points</p>` : '<p class="delta down">Time ran out with cars still in the lot</p>'}
+    ${coinReward ? `<div class="coin-reward"><b>🪙 +${coinReward.total}</b><span>Wallet balance: ${coinBalance}</span><small>Parking ${coinReward.parked} · Hand-offs ${coinReward.handoffs} · Stars ${coinReward.stars} · Clean shift ${coinReward.clean} · Perfect parking ${coinReward.perfect}${coinReward.firstClear ? ` · First clear ${coinReward.firstClear}` : ''}</small></div>` : ''}
+    ${pet ? `<div class="coin-reward pet-card"><b>${pet.icon} ${pet.name}</b><span>“${pet.line}”</span><small>💛 Bond +${pet.gain} (${pet.bond})${pet.tier ? ` · ${pet.perk}` : ''}${pet.tierUp ? ' · NEW PERK UNLOCKED!' : ''}</small></div>` : ''}
+    ${afford ? `<button class="play ghost" id="shopPet" style="margin-top:8px">🪙 You can adopt ${afford.name} · open the shop</button>` : ''}
     ${toNext}
     ${bestNote}
     </div><div class="res-side">
     <div class="features">
-      <div class="feature"><b>$${G.score}</b>TIPS</div>
-      <div class="feature"><b>$${best}</b>SHIFT BEST</div>
+      <div class="feature"><b>${G.score}</b>SHIFT SCORE</div>
+      <div class="feature"><b>${best}</b>SHIFT BEST</div>
       <div class="feature"><b id="xpTile">+${prog.gained}</b>XP</div>
     </div>
     <div class="breakdown">
@@ -85,7 +89,7 @@ export function showShiftResults(r, go) {
     ${unlock}
     ${rewardBlock(go.reward)}
     ${next
-      ? `<button class="play rush" id="next" style="margin-top:18px;height:64px">Next: ${nextLv.name} →</button>
+      ? `<button class="play rush" id="next" style="margin-top:18px;height:64px">Next: ${nextLabel} →</button>
          <button class="play ghost" id="again" style="margin-top:10px">Replay for more stars</button>`
       : `<button class="play rush" id="again" style="margin-top:18px;height:64px">${stars ? 'Play again' : 'Try again'}</button>`}
     <button class="play ghost" id="menu" style="margin-top:10px">All shifts</button>
@@ -94,5 +98,5 @@ export function showShiftResults(r, go) {
     <div class="advice">💡 ${adviceFor(st)}</div>
     ${levelBlock(prog)}
     </div></div>`,
-  { ...(go.next ? { next: go.next } : {}), ...(go.reward && go.reward.state === 'ready' ? { rewardXp: () => claimReward(go.reward) } : {}), again: go.again, menu: showLevelSelect, mainMenu: showTitle });
+  { ...(go.next ? { next: go.next } : {}), ...(go.reward && go.reward.state === 'ready' ? { rewardXp: () => claimReward(go.reward) } : {}), again: go.again, ...(afford ? { shopPet: showCompanionShop } : {}), menu: showLevelSelect, mainMenu: showTitle });
 }

@@ -6,7 +6,8 @@ import { ENGINE_PROFILES, engineRpm, gearForSpeed } from './audio.js';
 import { buildPlan, clearanceFn, routeAround, stepDrive } from './autodrive.js';
 import { approachPoint, coneAlleyArrivalRoute, coneAlleyExitRoute, deliverRoute, footRoute, parkRoute } from './routes.js';
 import { keyName } from './keymap.js';
-import { addXp, isLevelUnlocked, levelInfo, loadFromPlatform, recordLevel, save, xpToNext } from './progress.js';
+import { addBond, addCoins, addXp, equipCompanion, equippedCompanion, isLevelUnlocked, levelInfo, loadFromPlatform, purchaseCompanion, recordLevel, save, xpToNext } from './progress.js';
+import { bondTier, calculateCoinReward, COMPANIONS } from './economy.js';
 import { MODEL_FILES } from './config.js';
 
 const localStore = new Map();
@@ -120,10 +121,11 @@ test('pilot layouts have real bay positions and level-aware rival routes', () =>
 
 test('Cone Alley arrivals and departures use the outside road loop', () => {
   const arrival = coneAlleyArrivalRoute();
-  assert.deepEqual(arrival[0], { x: DROPOFF.x, z: CONE_ALLEY_ROAD.arrivalStartZ, yaw: 0 });
-  assert.equal(arrival[0].z, 8.2, 'arrivals begin at the lower-center approach shown in the scene, not on the frontage road');
-  assert.ok(arrival[0].z > DROPOFF.z, 'arrivals drive inward from the lower approach to the drop-off');
-  assert.deepEqual(arrival.at(-1), { x: DROPOFF.x, z: DROPOFF.z, yaw: 0 });
+  assert.deepEqual(arrival[0], { x: -CONE_ALLEY_ROAD.rightX, z: CONE_ALLEY_ROAD.arrivalStartZ, yaw: 0 });
+  assert.ok(arrival[0].x < -14, 'Cone Alley arrivals begin on the left frontage road');
+  assert.ok(arrival[0].z < DROPOFF.z, 'Cone Alley arrivals drive down the frontage road before turning into drop-off');
+  assert.equal(arrival[1].x, arrival[0].x, 'Cone Alley arrivals stay on the road until the drop-off approach');
+  assert.deepEqual(arrival.at(-1), { x: DROPOFF.x, z: DROPOFF.z, yaw: Math.PI / 2 });
 
   const exit = coneAlleyExitRoute();
   assert.deepEqual(exit[0], { x: HANDOFF.x, z: CONE_ALLEY_ROAD.exitJoinZ });
@@ -230,6 +232,36 @@ test('bonus XP from a rewarded ad adds the run XP a second time', () => {
   assert.equal(bonus.gained, 120);
 });
 
+test('shift coins reward service, star tiers, clean runs, perfect parking and one-time first clears', () => {
+  assert.deepEqual(calculateCoinReward({ parked: 10, delivered: 10, stars: 3, crashes: 0, guestsLost: 0, keysLost: 0, perfects: 15, cleared: true, firstClear: true }), {
+    parked: 40, handoffs: 60, stars: 45, clean: 15, perfect: 20, firstClear: 50, total: 230,
+  });
+  assert.equal(calculateCoinReward({ parked: 2, delivered: 1, stars: 1, crashes: 1 }).total, 24, 'partial runs earn service coins but no clean-shift bonus');
+  assert.equal(calculateCoinReward({ parked: 10, stars: 3, cleared: false, firstClear: true }).firstClear, 0, 'a first-clear reward requires finishing the shift');
+  assert.deepEqual(COMPANIONS.map((pet) => pet.price), [350, 700, 700, 1200, 2200]);
+  assert.equal(new Set(COMPANIONS.map((pet) => pet.id)).size, COMPANIONS.length, 'every shop companion has a unique save id');
+});
+
+test('coin wallet saves, rejects unaffordable / duplicate purchases and equips owned companions', () => {
+  loadFromPlatform(JSON.stringify({ coins: 349, ownedCompanions: ['pip', 'unknown'], equippedCompanion: 'pip' }), false);
+  assert.equal(save.coins, 349);
+  assert.deepEqual(save.ownedCompanions, ['pip'], 'unknown saved catalog ids are discarded');
+  assert.equal(equippedCompanion().id, 'pip');
+  assert.equal(purchaseCompanion('scout').reason, 'funds');
+  assert.equal(save.coins, 349, 'an unsuccessful purchase never charges the wallet');
+  addCoins(1);
+  assert.equal(purchaseCompanion('scout').ok, true);
+  assert.equal(save.coins, 0);
+  assert.equal(purchaseCompanion('scout').reason, 'owned');
+  assert.equal(equipCompanion('scout'), true);
+  assert.equal(equippedCompanion().id, 'scout');
+  assert.equal(equipCompanion('orbit'), false, 'unowned companions cannot be equipped');
+  loadFromPlatform(JSON.stringify(save), false);
+  assert.equal(save.coins, 0);
+  assert.deepEqual(save.ownedCompanions, ['pip', 'scout']);
+  assert.equal(equippedCompanion().id, 'scout');
+});
+
 /* ---------- the AI driver (autodrive.js): whole drives, simulated frame by frame ---------- */
 // The default lot: props plus a parked car in every bay except the one the car is working with.
 const lotProps = () => {
@@ -332,6 +364,29 @@ test('the AI crawls past a person standing in its way instead of getting stuck, 
   assert.ok(crowd.slowest > 0.3, 'and never stops dead for a person');
   const wall = run({ blocked: (x) => x > 8 });                    // another car parked across the lane
   assert.ok(!wall.done, 'a car in the way still stops it');
+});
+
+test('a replayed shift pays only newly earned star coins, and bad numbers never leak NaN', () => {
+  assert.equal(calculateCoinReward({ parked: 5, stars: 3, prevStars: 0 }).stars, 45);
+  assert.equal(calculateCoinReward({ parked: 5, stars: 3, prevStars: 3 }).stars, 0, 'same stars again pays no star coins');
+  assert.equal(calculateCoinReward({ parked: 5, stars: 3, prevStars: 1 }).stars, 35);
+  const bad = calculateCoinReward({ parked: NaN, delivered: 'x', stars: undefined, perfects: Infinity });
+  assert.ok(Number.isFinite(bad.total) && bad.total >= 0);
+});
+
+test('every companion has a sound and voice lines for each game event', () => {
+  for (const pet of COMPANIONS) {
+    assert.ok(pet.sfx, `${pet.id} needs a sound`);
+    for (const ev of ['perfect', 'bump', 'hand', 'rival', 'combo', 'win', 'lose', 'pet', 'idle']) assert.ok(Array.isArray(pet.voice && pet.voice[ev]) && pet.voice[ev].length, `${pet.id} needs ${ev} lines`);
+  }
+});
+
+test('companion bond is kept per owned companion, sanitised on load, and unlocks perks by tier', () => {
+  loadFromPlatform(JSON.stringify({ coins: 0, ownedCompanions: ['scout'], equippedCompanion: 'scout', petBond: { scout: 4, pip: 9, ghost: 3, miso: 'x' } }), false);
+  assert.deepEqual(save.petBond, { scout: 4 }, 'bond survives only for owned companions');
+  assert.deepEqual(addBond('scout', 1), { before: 4, after: 5 });
+  assert.equal(addBond('pip', 1), null, 'no bond with a companion you do not own');
+  assert.deepEqual([0, 4, 5, 14, 15, 30].map(bondTier), [0, 0, 1, 1, 2, 3]);
 });
 
 console.log(`\n${n} checks passed`);

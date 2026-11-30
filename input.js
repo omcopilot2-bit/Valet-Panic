@@ -6,6 +6,7 @@ import { keyName } from './keymap.js';
 import { $, audio, camera, canvas, pointer, raycaster, ui } from './core.js';
 import { bindTitle, setPaused } from './menus.js';
 import * as platform from './platform.js';
+import { petThePet, tapPetAt } from './people.js';
 import { honk } from './shifts-world.js';
 import { startRush, withAd } from './shifts.js';
 import { cars, G, keys, layout, rush, touchInput } from './state.js';
@@ -152,6 +153,7 @@ export function addControls() {
     if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) parkCar(); }
     else if (k === 'e' && !e.repeat) parkCar();
     if (k === 'h' && !e.repeat) honk();
+    if (k === 'f' && !e.repeat && G.mode === 'rush' && G.running && !G.paused) petThePet();
     if (k === 'p') setPaused(!G.paused);
   });
   window.addEventListener('keyup', (e) => {
@@ -176,6 +178,7 @@ export function addControls() {
   canvas.addEventListener('pointerleave', cancelPeek);
 
   canvas.addEventListener('pointerdown', (e) => {
+    if (G.mode === 'rush' && G.running && !G.paused && tapPetAt(e.clientX, e.clientY)) return;
     if (G.phase !== 'pickup' || G.paused) return;
     const car = carAt(e);
     if (!car) return;

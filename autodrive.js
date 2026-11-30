@@ -32,7 +32,7 @@ const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 /* ---------- finding a way round obstacles (A* on a grid, then straightened) ---------- */
-export const GRID_CLEAR = 1.05;   // 1.35 was wider than the aisles and left the rival boxed in
+export const GRID_CLEAR = 0.8;    // keep A*'s start/goal buffer close to the car-body collision margin so replans can escape cone approaches
 
 const hitsObstacle = (o, px, pz, clear) => {
   if (o.halfX !== undefined && o.halfZ !== undefined) {
@@ -49,9 +49,39 @@ function gridPath(from, to, obstacles) {
   const minZ = Math.floor(BOUNDS.minZ / step), maxZ = Math.ceil(BOUNDS.maxZ / step);
   const start = { x: Math.round(from.x / step), z: Math.round(from.z / step) };
   const goal = { x: Math.round(to.x / step), z: Math.round(to.z / step) };
+  let recoveryStart = null;
   const key = (x, z) => `${x},${z}`;
   const blocked = (x, z) => obstacles.some((o) => hitsObstacle(o, x * step, z * step, GRID_CLEAR));
-  if (blocked(start.x, start.z) || blocked(goal.x, goal.z)) return null;
+  // Replans can begin just outside a cone: body collision says the car is safe,
+  // while the centre-point A* buffer still marks its grid cell as blocked. Find
+  // a nearby clear start cell with a short escape line instead of returning no
+  // route (which used to fall back to a straight drive into the next obstacle).
+  if (blocked(start.x, start.z)) {
+    let escape = null;
+    for (let radius = 1; radius <= 6 && !escape; radius++) {
+      for (let dx = -radius; dx <= radius && !escape; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          const x = start.x + dx, z = start.z + dz;
+          if (x < minX || x > maxX || z < minZ || z > maxZ || blocked(x, z)) continue;
+          const px = x * step, pz = z * step;
+          const distance = Math.hypot(px - from.x, pz - from.z);
+          const samples = Math.max(1, Math.ceil(distance / 0.12));
+          let clear = true;
+          for (let i = 1; i <= samples; i++) {
+            const f = i / samples;
+            if (obstacles.some((o) => hitsObstacle(o, from.x + (px - from.x) * f, from.z + (pz - from.z) * f, 0.7))) { clear = false; break; }
+          }
+          if (clear) { escape = { x, z }; break; }
+        }
+      }
+    }
+    if (!escape) return null;
+    start.x = escape.x;
+    start.z = escape.z;
+    recoveryStart = { x: start.x * step, z: start.z * step };
+  }
+  if (blocked(goal.x, goal.z)) return null;
 
   const startKey = key(start.x, start.z), goalKey = key(goal.x, goal.z);
   const open = [{ ...start, g: 0, f: Math.hypot(goal.x - start.x, goal.z - start.z) }];
@@ -74,6 +104,7 @@ function gridPath(from, to, obstacles) {
         at = parents.get(at);
       }
       path.reverse();
+      if (recoveryStart) path.unshift(recoveryStart);
       return path;
     }
     for (const [dx, dz] of dirs) {

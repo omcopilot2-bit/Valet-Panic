@@ -8,6 +8,7 @@ import { puff } from './fx.js';
 import { otherPeople } from './people.js';
 import { rushBump } from './shifts.js';
 import { cars, G, keys, rush, slots, touchInput } from './state.js';
+import { setCarFrontSteer } from './car-visuals.js';
 
 export function angleToBay(car) {
   return angleDifference(car.yaw, parkYaw(car.slot));
@@ -281,4 +282,5 @@ export function drive(car, dt) {
   }
   car.root.position.set(car.x, 0.045, car.z);
   car.root.rotation.y = car.yaw;
+  setCarFrontSteer(car, steer * 0.48);
 }

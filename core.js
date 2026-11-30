@@ -178,7 +178,9 @@ export function popScore(text, x, y, color) {
 }
 
 // A little speech bubble that floats up from a spot on the lot.
-export function bubble(text, x, z, y = 2.1) {
+export let lastBubble = '';
+export function bubble(text, x, z, y = 2.1, own = false) {
+  if (!own) lastBubble = text;
   const s = worldToScreen(x, z, y);
   const el = document.createElement('div');
   el.className = 'bubble';

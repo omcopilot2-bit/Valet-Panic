@@ -18,7 +18,7 @@ export function fireEvent() {
   const e = opts[Math.floor(Math.random() * opts.length)];
   if (e === 'wedding') {
     rush.wedding = 15;
-    toast('💒 Wedding party! All tips +30% for 15s.');
+    toast('💒 Wedding party! Score points +30% for 15s.');
   } else {
     rush.vipNext = 3;
     toast('🚙 VIP convoy! The next 3 cars are VIPs.');
@@ -53,7 +53,7 @@ export function nearMiss(car) {
         G.slowT = reduceMotion ? 0 : 0.55;
         G.score += 3;
         const s = worldToScreen(car.x, car.z, 1.4);
-        popScore('CLOSE! +$3', s.x, s.y, '#6cc8ff');
+        popScore('CLOSE! +3 SCORE', s.x, s.y, '#6cc8ff');
         audio.play('power');
         return;
       }
@@ -88,7 +88,7 @@ function drawIcon(c, kind, css) {
     c.font = '700 46px Arial, sans-serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.fillText('$', 64, 68);
+    c.fillText('+', 64, 68);
   } else if (kind === 'coffee') {
     c.beginPath(); c.moveTo(34, 52); c.lineTo(86, 52); c.lineTo(80, 90); c.lineTo(40, 90); c.closePath(); c.fill();
     c.beginPath(); c.arc(90, 66, 10, -Math.PI / 2, Math.PI / 2); c.stroke();
@@ -204,7 +204,8 @@ function applyRushPerk(p) {
 // The clock does not run until you pick or press Start.
 export function offerShiftIntro(onDone) {
   const lv = rush.lv;
-  const withBoons = lv.id >= 2;
+  const shiftNo = rush.shiftNo || lv.id;
+  const withBoons = shiftNo >= 2;
   const picks = withBoons ? shuffle(RUSH_PERKS).slice(0, 3) : [];
   rush.picking = true;
   keys.clear();
@@ -212,12 +213,13 @@ export function offerShiftIntro(onDone) {
   audio.engine(null);
   const t = document.getElementById('toast');
   if (t) t.classList.remove('show');
-  const mods = levelMods(lv).map((m) => `<span class="mod">${m.icon} ${m.name}</span>`).join('');
+  const modList = [...(lv.challengeName ? [{ icon: '🎲', name: lv.challengeName }] : []), ...levelMods(lv)];
+  const mods = modList.map((m) => `<span class="mod">${m.icon} ${m.name}</span>`).join('');
   perkEl = document.createElement('div');
   perkEl.className = 'overlay';
   perkEl.setAttribute('role', 'dialog');
-  perkEl.setAttribute('aria-label', `Shift ${lv.id}: ${lv.name}`);
-  perkEl.innerHTML = `<div class="hero"><div class="hero-eyebrow">SHIFT ${lv.id} · ${lv.secs} SECONDS · 📍 ${venueName(lv.id).toUpperCase()}</div>
+  perkEl.setAttribute('aria-label', `Shift ${shiftNo}: ${lv.name}`);
+  perkEl.innerHTML = `<div class="hero"><div class="hero-eyebrow">SHIFT ${shiftNo} · ${lv.secs} SECONDS · 📍 ${venueName(lv.id).toUpperCase()}</div>
     <h1 style="font-size:clamp(34px,6vw,50px)">${lv.name}</h1>
     <p>${lv.tagline}</p>
     ${mods ? `<div class="mods" style="justify-content:center;margin-top:10px">${mods}</div>` : ''}
@@ -321,6 +323,9 @@ export function applyLevelLayout(lv) {
     const roundabout = new THREE.Group();
     roundabout.position.set(0, 0, 0.2);
     levelProps.add(roundabout);
+    // Keep cars off the raised fountain itself while leaving the decorative
+    // roundabout rings and the surrounding travel lanes open.
+    G.colliders.push({ x: 0, z: 0.2, r: 1.45, lv: true, kind: 'fountain' });
     const gold = mat(0xb58a4f, 0.36, 0.62, { emissive: 0x49351d, emissiveIntensity: 0.35 });
     const cyan = mat(0x55d7df, 0.3, 0.48, { emissive: 0x174d55, emissiveIntensity: 0.42 });
     for (const [radius, material] of [[2.65, gold], [3.15, cyan]]) {
@@ -393,27 +398,6 @@ export function applyLevelLayout(lv) {
     carpet.position.set(0, 0.07, 0);
     carpet.receiveShadow = true;
     levelProps.add(carpet);
-  }
-
-  if (parkingType.includes('island')) {
-    const island = new THREE.Group();
-    island.position.set(0, 0, -1.72);
-    levelProps.add(island);
-    const stone = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.32, 0.9), mat(0x565c53, 0.85));
-    stone.position.y = 0.16;
-    stone.castShadow = true;
-    island.add(stone);
-    const soil = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.16, 0.72), mat(0x473e2d, 1));
-    soil.position.y = 0.38;
-    island.add(soil);
-    for (const [x, z, scale] of [[-0.62, 0, 0.72], [0, -0.08, 0.92], [0.62, 0.03, 0.76]]) {
-      const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46 * scale, 0), mat(0x376345, 0.9));
-      bush.position.set(x, 0.52 + 0.2 * scale, z);
-      bush.scale.set(1.1, 0.8, 0.9);
-      bush.castShadow = true;
-      island.add(bush);
-    }
-    // median is visual only: a collider here blocked the aisle and exit lane
   }
 
   for (const [x, z] of lv.cones) {

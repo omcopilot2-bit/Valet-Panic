@@ -167,18 +167,25 @@ function update(dt) {
 
 /* ---------- quality: weak devices (and slow frame rates) get a lighter renderer ---------- */
 const lowEnd = (navigator.deviceMemory && navigator.deviceMemory <= 4)
-  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4)
-  || matchMedia('(pointer: coarse)').matches;
+  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
 
 let quality = 'high';
 
 let fpsFrames = 0, fpsTime = 0, slowRuns = 0;
+const fpsMeter = location.search.includes('debug') ? document.createElement('div') : null;
+let meterFrames = 0, meterTime = 0;
+if (fpsMeter) {
+  fpsMeter.style.cssText = 'position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:90;padding:4px 8px;border:1px solid #8aa5b5;border-radius:8px;background:#07131ddd;color:#e9f5fa;font:700 11px/1.2 system-ui,sans-serif;pointer-events:none;white-space:nowrap';
+  fpsMeter.textContent = 'FPS --';
+  document.body.append(fpsMeter);
+}
 
 function setQuality(q) {
   if (q === quality) return;
   quality = q;
-  const low = q === 'low';
-  const size = low ? 1024 : 2048;
+  const low = q !== 'high';
+  const size = q === 'ultra' ? 256 : low ? 512 : 2048;
+  renderer.shadowMap.enabled = !low;
   moonLight.shadow.mapSize.set(size, size);
   if (moonLight.shadow.map) { moonLight.shadow.map.dispose(); moonLight.shadow.map = null; }
   resize();
@@ -196,9 +203,9 @@ function resize() {
   const W = canvas.clientWidth || innerWidth, H = canvas.clientHeight || innerHeight, aspect = W / H;
   const portrait = aspect < 0.9 && (G.mode === 'rush' || Boolean(G.activeCar));
   cameraUsesPortraitFollow = portrait;
-  const pixelRatioCap = touchCapable
-    ? (quality === 'low' ? 2.25 : 2.5)
-    : (quality === 'low' ? 1.75 : 2);
+  // Render fewer pixels on constrained phones; pixel cost grows approximately
+  // with the square of this value. Low/ultra modes prioritize frame time.
+  const pixelRatioCap = quality === 'ultra' ? 0.9 : quality === 'low' ? (touchCapable ? 1.2 : 1.4) : 2;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, pixelRatioCap);
   if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
   renderer.setSize(W, H, false);
@@ -242,18 +249,34 @@ function resize() {
 function render() {
   clock.update();
   const raw = clock.getDelta();
+  if (fpsMeter && raw > 0 && raw < 0.5) {
+    meterFrames++;
+    meterTime += raw;
+    if (meterTime >= 0.5) {
+      const fps = Math.round(meterFrames / meterTime);
+      fpsMeter.textContent = `FPS ${fps} · ${quality.toUpperCase()}`;
+      fpsMeter.style.color = fps < 30 ? '#ff8e85' : fps < 50 ? '#ffd16e' : '#8ce7b2';
+      meterFrames = 0;
+      meterTime = 0;
+    }
+  }
   const slow = G.slowT > 0;
   G.slowT = Math.max(0, G.slowT - raw);
   const dt = Math.min(0.05, raw) * (slow ? 0.4 : 1);
-  // Two slow 3-second windows in a row (under 40 fps) switch to the light renderer.
-  if (G.running && !G.paused && quality === 'high' && raw < 0.5) {
+  // Adapt before the device falls far below the 60 fps target; keep the loop uncapped.
+  if (G.running && !G.paused && quality !== 'ultra' && raw < 0.5) {
     fpsFrames++;
     fpsTime += raw;
-    if (fpsTime >= 3) {
-      slowRuns = fpsFrames / fpsTime < 40 ? slowRuns + 1 : 0;
+    if (fpsTime >= 2) {
+      const measuredFps = fpsFrames / fpsTime;
+      const struggling = quality === 'high' ? measuredFps < 58 : measuredFps < 50;
+      slowRuns = struggling ? slowRuns + 1 : 0;
       fpsFrames = 0;
       fpsTime = 0;
-      if (slowRuns >= 2) setQuality('low');
+      if (slowRuns >= 2) {
+        setQuality(quality === 'high' ? 'low' : 'ultra');
+        slowRuns = 0;
+      }
     }
   }
   // Schedule the next frame first so a single bad frame never stops the loop, but do not hide repeated failures.

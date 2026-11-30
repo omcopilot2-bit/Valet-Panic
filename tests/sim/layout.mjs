@@ -39,7 +39,7 @@ for (const level of config.LEVELS) {
   });
   if (level.id === 4) {
     const cones = state.G.colliders.filter((collider) => collider.kind === 'cone');
-    assert.equal(cones.length, 4, 'Cone Alley keeps four cones as optional driving hazards');
+    assert.equal(cones.length, 2, 'Cone Alley keeps two cones as optional driving hazards');
     for (let i = 0; i < cones.length; i++) {
       assert.ok(Math.hypot(cones[i].x - config.SPAWN.x, cones[i].z - config.SPAWN.z) > collision.CAR_BODY_RADIUS + cones[i].r + 0.8,
         `Cone Alley cone ${i + 1} leaves a clear spawn approach`);

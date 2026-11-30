@@ -13,8 +13,9 @@ export const APPROACH_BOTTOM = 3.55; // ... and in the bottom row
 
 export function coneAlleyArrivalRoute() {
   return [
-    { x: DROPOFF.x, z: CONE_ALLEY_ROAD.arrivalStartZ, yaw: 0 },
-    { x: DROPOFF.x, z: DROPOFF.z, yaw: 0 },
+    { x: -CONE_ALLEY_ROAD.rightX, z: CONE_ALLEY_ROAD.arrivalStartZ, yaw: 0 },
+    { x: -CONE_ALLEY_ROAD.rightX, z: DROPOFF.z, yaw: 0 },
+    { x: DROPOFF.x, z: DROPOFF.z, yaw: Math.PI / 2 },
   ];
 }
 

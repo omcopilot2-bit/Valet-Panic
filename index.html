@@ -143,7 +143,7 @@ body[data-mode=rush] .metric #lives{color:var(--sky);letter-spacing:0}
 .joystick-base{position:relative;width:124px;height:124px;border:2px solid #ffffff70;border-radius:50%;background:radial-gradient(circle,#ffffff1c 0 42%,#07131dd9 43% 100%);box-shadow:0 5px 16px #0008;touch-action:none}
 .joystick-knob{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px;border:2px solid #ffffff9e;border-radius:50%;background:linear-gradient(145deg,#fff9,#a9bdc9d9);box-shadow:0 4px 10px #0008;pointer-events:none}
 .steer-control{background:transparent;box-shadow:none}
-.steering-wheel{position:relative;display:block;width:104px;height:104px;border:9px solid #d5e0e6;border-radius:50%;box-shadow:inset 0 0 0 2px #405560,0 0 0 2px #203440;transition:transform .22s cubic-bezier(.2,.8,.2,1)}
+.steering-wheel{position:relative;display:block;width:116px;height:116px;border:9px solid #d5e0e6;border-radius:50%;box-shadow:inset 0 0 0 2px #405560,0 0 0 2px #203440;transition:transform .22s cubic-bezier(.2,.8,.2,1)}
 .steer-control.is-turning .steering-wheel{transition:none}
 .steering-wheel:before,.steering-wheel:after{content:'';position:absolute;left:50%;top:50%;background:#d5e0e6;transform:translate(-50%,-50%)}
 .steering-wheel:before{width:8px;height:45px}
@@ -176,7 +176,7 @@ body[data-touch="true"][data-mode="rush"] .objective{width:min(300px,calc(100vw 
  .left-control{width:128px}
  .joystick-base,.steer-control{width:120px;height:120px}
  .joystick-knob{width:52px;height:52px;margin:-26px}
- .steering-wheel{width:104px;height:104px}
+ .steering-wheel{width:116px;height:116px}
  .steering-wheel:before{height:44px}
  .steering-wheel:after{width:44px}
  .pickup-banner{bottom:auto;top:calc(178px + var(--safe-top));min-width:0;width:min(420px,92vw)}
@@ -223,7 +223,7 @@ body[data-touch="true"][data-mode="rush"] .objective[data-info="1"] p{display:no
  .left-control{width:128px}
  .joystick-base,.steer-control{width:120px;height:120px}
  .joystick-knob{width:52px;height:52px;margin:-26px}
- .steering-wheel{width:104px;height:104px}
+ .steering-wheel{width:116px;height:116px}
  .steering-wheel:before{height:44px}
  .steering-wheel:after{width:44px}
  .pedal{height:84px}
@@ -243,7 +243,7 @@ body[data-touch="true"][data-mode="rush"] .objective[data-info="1"] p{display:no
  .control-label{font-size:10px}
  .joystick-base,.steer-control{width:120px;height:120px}
  .joystick-knob{width:52px;height:52px;margin:-26px}
- .steering-wheel{width:104px;height:104px;border-width:8px}
+ .steering-wheel{width:116px;height:116px;border-width:8px}
  .steering-wheel:before{height:42px;width:7px}
  .steering-wheel:after{width:42px;height:7px}
  .steering-hub{width:24px;height:24px}
@@ -262,7 +262,7 @@ body[data-touch="true"][data-mode="rush"] .objective[data-info="1"] p{display:no
  .left-control{width:104px}
  .joystick-base,.steer-control{width:100px;height:100px}
  .joystick-knob{width:44px;height:44px;margin:-22px}
- .steering-wheel{width:86px;height:86px;border-width:7px}
+ .steering-wheel{width:94px;height:94px;border-width:7px}
  .steering-wheel:before{height:34px;width:6px}
  .steering-wheel:after{width:34px;height:6px}
  .pedal{height:74px}
@@ -276,7 +276,7 @@ body[data-touch="true"][data-mode="rush"] .objective[data-info="1"] p{display:no
  .left-control{width:96px}
  .joystick-base,.steer-control{width:90px;height:90px}
  .joystick-knob{width:40px;height:40px;margin:-20px}
- .steering-wheel{width:78px;height:78px;border-width:7px}
+ .steering-wheel{width:86px;height:86px;border-width:7px}
  .steering-wheel:before{height:31px;width:6px}
  .steering-wheel:after{width:31px;height:6px}
  .steering-hub{width:20px;height:20px}
@@ -311,6 +311,11 @@ body[data-touch="true"][data-mode="rush"] .objective[data-info="1"] p{display:no
 .xpbar i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--sky-d),var(--sky));transition:width .8s}
 .title-links{display:flex;gap:18px;margin-top:20px;flex-wrap:wrap}
 .link{background:none;border:0;padding:6px 0;color:var(--cream);font:700 17px/1 'Fredoka','Trebuchet MS','Segoe UI',system-ui,sans-serif;cursor:pointer;border-bottom:2px solid var(--line)}
+.debug-shift{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:14px}
+.debug-shift[hidden]{display:none}
+.debug-shift label{color:var(--gold);font:800 13px/1 'Nunito','Segoe UI',system-ui,sans-serif;letter-spacing:.08em}
+.debug-shift input{width:92px;padding:8px 10px;border:2px solid var(--line);border-radius:12px;background:var(--panel);color:var(--cream);font:800 17px/1 'Nunito','Segoe UI',system-ui,sans-serif}
+.debug-shift .play{width:auto;min-width:120px;height:40px;padding:0 14px;font-size:15px}
 .link:hover{color:var(--gold);border-color:var(--gold)}
 .link:focus-visible{outline:3px solid var(--sky);outline-offset:3px}
 .delta{margin:14px 0 0;font:700 22px/1.2 'Fredoka','Trebuchet MS','Segoe UI',system-ui,sans-serif}
@@ -325,6 +330,27 @@ body[data-touch="true"][data-mode="rush"] .objective[data-info="1"] p{display:no
 .unlock{margin-top:8px;color:var(--gold);font:800 14px/1.35 'Nunito','Segoe UI',system-ui,sans-serif}
 .retry-hint{margin-top:10px;color:var(--cream);font:800 13px/1 'Nunito','Segoe UI',system-ui,sans-serif;letter-spacing:.1em}
 .lockers{display:flex;flex-direction:column;gap:14px;margin-top:18px;text-align:left}
+.wallet-balance{display:inline-flex;align-items:center;gap:8px;margin:10px 0 0;padding:7px 12px;border-radius:999px;background:#ffc24720;border:1px solid #ffc24766;color:var(--gold);font:800 15px/1 'Nunito','Segoe UI',system-ui,sans-serif}
+.wallet-card{display:grid;grid-template-columns:1fr auto;gap:5px 12px;align-items:center;margin:18px auto 0;padding:14px 18px;max-width:440px;text-align:left;border-radius:18px;background:#ffc24718;border:1px solid #ffc24755}
+.wallet-card span{font:800 11px/1 'Nunito','Segoe UI',system-ui,sans-serif;letter-spacing:.1em;color:var(--muted)}
+.wallet-card b{grid-column:2;grid-row:1/3;font:700 26px/1 'Fredoka','Trebuchet MS','Segoe UI',system-ui,sans-serif;color:var(--gold)}
+.wallet-card small{font:700 13px/1.2 'Nunito','Segoe UI',system-ui,sans-serif;color:var(--cream)}
+.companion-shop{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:16px;text-align:left}
+.companion-card{display:grid;grid-template-columns:54px 1fr;gap:6px 12px;align-items:center;padding:12px;border-radius:18px;background:var(--panel);border:2px solid var(--line)}
+.companion-card.equipped{border-color:var(--mint)}
+.companion-avatar{grid-row:span 2;display:grid;place-items:center;width:52px;height:52px;border-radius:16px;background:#6cc8ff1c;font-size:32px}
+.companion-avatar{animation:petBob 1.8s ease-in-out infinite}@keyframes petBob{50%{transform:translateY(-3px) rotate(-4deg)}}@media(prefers-reduced-motion:reduce){.companion-avatar{animation:none}}
+.companion-copy h2{margin:0;color:var(--cream);font:600 20px/1 'Fredoka','Trebuchet MS','Segoe UI',system-ui,sans-serif}
+.companion-copy p{margin:4px 0 0;font:700 12px/1.25 'Nunito','Segoe UI',system-ui,sans-serif;color:var(--muted)}
+.companion-price{display:block;margin-top:5px;color:var(--gold);font:800 11px/1 'Nunito','Segoe UI',system-ui,sans-serif;letter-spacing:.07em}
+.companion-action{grid-column:2;min-height:38px;padding:6px 10px;border:1px solid #ffffff30;border-radius:12px;background:#ffffff0b;color:var(--cream);font:700 14px/1 'Fredoka','Trebuchet MS','Segoe UI',system-ui,sans-serif;cursor:pointer}
+.companion-action:hover:not(:disabled){border-color:var(--gold);color:var(--gold)}
+.companion-action.selected{border-color:var(--mint);color:var(--mint)}
+.companion-action:disabled{opacity:.55;cursor:default}
+.coin-reward{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:14px auto 0;padding:11px 14px;max-width:520px;border:1px solid #ffc24766;border-radius:16px;background:#ffc24718;text-align:left}
+.coin-reward b{color:var(--gold);font:700 24px/1 'Fredoka','Trebuchet MS','Segoe UI',system-ui,sans-serif}
+.coin-reward span{color:var(--cream);font:700 13px/1.35 'Nunito','Segoe UI',system-ui,sans-serif}
+.coin-reward small{width:100%;color:var(--muted);font:700 11px/1.4 'Nunito','Segoe UI',system-ui,sans-serif}
 .lockers h3{margin:0 0 8px;font:700 14px/1 'Nunito','Segoe UI',system-ui,sans-serif;letter-spacing:.12em;color:var(--muted)}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
 .chip{padding:9px 13px;border-radius:14px;cursor:pointer;color:var(--cream);background:var(--panel);border:2px solid var(--line);font:600 15px/1 'Fredoka','Trebuchet MS','Segoe UI',system-ui,sans-serif}
@@ -366,7 +392,7 @@ body[data-touch="true"][data-mode="rush"] .objective[data-info="1"] p{display:no
 .goals{display:flex;justify-content:center;gap:14px;margin-top:6px;font:800 13px/1 'Nunito','Segoe UI',system-ui,sans-serif;color:var(--muted);flex-wrap:wrap}
 .goals .hit{color:var(--gold)}
 .intro-rule{margin:12px auto 0;max-width:480px;padding:10px 14px;border-radius:14px;background:#6cc8ff1f;font:700 15px/1.35 'Nunito','Segoe UI',system-ui,sans-serif}
-@media(max-width:700px){.levels{grid-template-columns:1fr}.stars{font-size:52px}}
+@media(max-width:700px){.levels{grid-template-columns:1fr}.companion-shop{grid-template-columns:1fr}.stars{font-size:52px}}
 /* Shifts: minimal HUD */
 body[data-mode=rush] .shift-chip{display:none}
 body[data-mode=rush] .bottom{display:none}
@@ -450,7 +476,7 @@ body[data-touch="true"][data-mode="rush"] .pickup-banner .plate{margin-top:3px;f
   /* The guest banner is folded into the brief (the 🔔 bay shows its countdown), so it never covers the lot */
   html body[data-touch="true"][data-mode="rush"] .pickup-banner{display:none}
 
-  /* Toasts and tips: small, at the bottom edge between the controls (below the curb, clear of both rings) */
+  /* Toasts: small, at the bottom edge between the controls (below the curb, clear of both rings) */
   html body[data-touch="true"][data-mode="rush"] .toast{top:auto;bottom:calc(8px + var(--safe-bottom));left:50%;
     transform:translateX(-50%) translateY(6px);width:max-content;max-width:max(220px,calc(100vw - 620px));
     padding:5px 12px;border-radius:12px;border-width:1px;font-size:13px;line-height:1.2}
@@ -531,11 +557,11 @@ body[data-steer="buttons"] .steer-buttons{display:flex}
 
 <section class="hud" aria-label="Shift status">
 <div class="metric"><label id="timeLabel">TIME</label><strong id="time">01:20</strong></div>
-<div class="metric"><label>TIPS</label><strong class="gold" id="score">$000</strong></div>
+<div class="metric"><label>SHIFT SCORE</label><strong class="gold" id="score">000</strong></div>
 <div class="metric"><label>STREAK</label><strong id="streak">×0</strong></div>
 <div class="metric"><label>STRIKES</label><strong id="lives">♥♥♥</strong></div>
 </section>
-<div class="jar" aria-hidden="true"><i id="jarFill"></i><span id="jarLabel">TIP JAR $0 / $100</span></div>
+<div class="jar" aria-hidden="true"><i id="jarFill"></i><span id="jarLabel">SCORE BONUS 0 / 100</span></div>
 <div class="top-right"><div class="shift-chip"><span id="step">SHIFT 1</span><span class="bar"><i id="stepBar"></i></span></div><button class="fullscreen" id="fullscreenBtn" aria-label="Enter fullscreen" title="Enter fullscreen">⛶</button><button class="sound" id="sound" aria-label="Toggle sound">♫</button></div>
 
 <aside class="objective" id="brief" data-mode="arrival" aria-live="polite"><div class="objective-head"><span class="section-label">BRIEF</span></div><h2 id="objectiveTitle"></h2><div class="callout"><div class="call-icon"></div><div><div class="call-label" id="callLabel">NEXT ARRIVAL</div><div class="call-main" id="callMain">A guest is pulling in</div></div></div><p id="objectiveText"></p><div class="divider"></div></aside>
@@ -553,6 +579,6 @@ body[data-steer="buttons"] .steer-buttons{display:flex}
 </div>
 <div class="toast" id="toast" role="status"></div>
 
-<div class="overlay title" id="overlay"><div class="hero"><div class="hero-eyebrow">Nocturne Hotel · Valet Club</div><h1>Valet<br><em>Panic!</em></h1><p>Park the guests' cars, hand them back, and out-valet the rival.</p><div class="best-line" id="bestLine"></div><div class="profile" id="profileLine"></div><div class="modes"><div class="mode"><button class="play rush" id="startRush" disabled>Loading…</button><span class="mode-desc">DUEL · START HERE · BEAT THE RIVAL VALET, SHIFT BY SHIFT</span></div><div class="mode"><button class="play" id="start" disabled>Loading…</button><span class="mode-desc">MEMORY · park it, remember it, return the right car</span></div></div><div class="title-links"><button class="link" id="tutorialBtn" disabled>▶ How to play</button><button class="link" id="levelsBtn" disabled>📋 All shifts</button><button class="link" id="locker" disabled>🎒 Locker</button><button class="link" id="sceneLabBtn" disabled hidden>🧪 Scene lab</button><button class="link" id="logBtn" disabled hidden>📊 Copy playtest log</button></div><div class="hero-foot">WASD / arrows to move · run up to a car to hop in · Space to park</div></div></div>
+<div class="overlay title" id="overlay"><div class="hero"><div class="hero-eyebrow">Nocturne Hotel · Valet Club</div><h1>Valet<br><em>Panic!</em></h1><p>Park the guests' cars, hand them back, and out-valet the rival.</p><div class="best-line" id="bestLine"></div><div class="profile" id="profileLine"></div><div class="wallet-balance" id="walletBalance">🪙 0</div><div class="modes"><div class="mode"><button class="play rush" id="startRush" disabled>Loading…</button><span class="mode-desc">DUEL · START HERE · BEAT THE RIVAL VALET, SHIFT BY SHIFT</span></div><div class="mode"><button class="play" id="start" disabled>Loading…</button><span class="mode-desc">MEMORY · park it, remember it, return the right car</span></div></div><div class="title-links"><button class="link" id="tutorialBtn" disabled>▶ How to play</button><button class="link" id="levelsBtn" disabled>📋 All shifts</button><button class="link" id="locker" disabled>🎒 Locker</button><button class="link" id="companions" disabled>🐾 Companions</button><button class="link" id="sceneLabBtn" disabled hidden>🧪 Scene lab</button><button class="link" id="companionLabBtn" disabled hidden>🧪 Companion lab</button><button class="link" id="logBtn" disabled hidden>📊 Copy playtest log</button></div><div class="debug-shift" id="debugShiftPanel" hidden><label for="debugShiftNo">TEST SHIFT #</label><input id="debugShiftNo" type="number" min="1" max="9999" step="1" value="11"><button class="play ghost" id="debugShiftGo" disabled>Test shift</button></div><div class="hero-foot">WASD / arrows to move · run up to a car to hop in · Space to park</div></div></div>
 <script type="module" src="./game.js"></script>
 </body></html>
