@@ -9,7 +9,7 @@ import { applyModeHud, audio, bubble, coach, confetti, formatTime, markAllSlots,
 import { angleToBay, drive, hornTick, stepExit, stepSnap } from './driving.js';
 import { ringBurst } from './fx.js';
 import { armResultsKeys, cancelPeek } from './input.js';
-import { activePet, companionEnterCar, companionExitCar, companionReact, enterBuilding, guide, otherPeople, poof, pushFromObstacles, pushFromPeople, removeFigure, spawnFigure, walkTo } from './people.js';
+import { activePet, companionReact, enterBuilding, guide, otherPeople, poof, pushFromObstacles, pushFromPeople, removeFigure, spawnEquippedCompanion, spawnFigure, walkTo } from './people.js';
 import * as platform from './platform.js';
 import { addCoins, addXp, levelInfo, logRun, persist, recordEndlessShift, recordLevel, save, submitScore } from './progress.js';
 import { applyLevelLayout, clearToken, closePerkPicker, collectToken, fireEvent, nearMiss, offerShiftIntro, spawnToken, tokenDelay, tokenTexture, updateLevelProps } from './shifts-world.js';
@@ -122,6 +122,7 @@ export function startRush(opts) {
   if (!isTut) for (const c of cars) if (c.parked) c.leaveIn = lv.callsFrom + 22 + Math.random() * 10;   // the first guests come back soon, so the lot never jams early
   rush.pl = { mode: 'foot', x: -8.4, z: 7.2, yaw: 0, fig: null };   // you: the valet, on foot
   playerExit(-8.4, 7.2);
+  spawnEquippedCompanion();
   rush.doorman = spawnFigure('doorman', DOOR.x - 1.4, Math.max(DOOR.z + 1.2, -8.2), 0);   // the lobby doorman, who tips his hat after every hand-off
   rush.doorman.buildingRoute = true;   // he stands on the door step, behind the lot boundary, so he must not be pulled back onto the lot
   rush.rival = isTut ? null : newRival(lv); // tutorials teach alone; Scene Lab keeps the rival for full-level playtesting
@@ -426,6 +427,16 @@ export function handoffSpots(car, guestFig) {
 // A guest walks up to the car door and gets in (a quick hop-in, not a vanish at a distance).
 export function boardCar(fig, spot) {
   if (!fig) return;
+  if (fig.interactionPet) {
+    const pet = fig.interactionPet;
+    if (pet.socialGuest === fig) {
+      pet.socialGuest = null;
+      if (pet.action === 'socialPetting' || pet.action === 'guestCuddle') { pet.action = 'happy'; pet.actionTime = 0.35; pet.decisionTime = 0.1; }
+    }
+    fig.interactionPet = null;
+    fig.interactionTime = 0;
+    fig.interactionAnimation = null;
+  }
   fig.noCollide = true;
   walkTo(fig, [[spot.x, spot.z]], 3.8, (f) => poof(f));
 }
@@ -437,12 +448,7 @@ export function playerExit(x, z) {
   pl.mode = 'foot';
   pl.x = x; pl.z = z; pl.yaw = 0;
   if (pl.fig) removeFigure(pl.fig);
-  const pet = pl.companionRig || null;
-  pl.fig = spawnFigure('valet', x, z, 0, !pet);
-  if (pet) {
-    companionExitCar(pl.fig, pet);
-    pl.companionRig = null;
-  }
+  pl.fig = spawnFigure('valet', x, z, 0);
   return pl.fig;
 }
 
@@ -547,8 +553,6 @@ export function rushInteract() {
 
 function enterCar(car) {
   const pl = rush.pl;
-  const pet = pl.fig ? companionEnterCar(pl.fig, car) : null;
-  if (pet) pl.companionRig = pet;
   if (pl.fig) { poof(pl.fig); pl.fig = null; }
   pl.mode = 'drive';
   rush.near = null;
@@ -809,7 +813,7 @@ export function endCall(call) {
 function updateCalls(dt) {
   for (const call of [...rush.calls]) {
     const car = call.car;
-    if (!tutorial.on) call.left -= dt;     // the guest is waiting the whole time: running, driving, everything
+    if (!tutorial.on && !(call.guest?.interactionTime > 0)) call.left -= dt;     // a companion petting moment never burns the guest's service timer
     if (call.left <= 0 && call.state !== 'rival') { failCall(call); continue; }   // a call the rival is already delivering is never failed
     if (call.state === 'driving' && G.activeCar === car) {
       const d = Math.hypot(car.x - HANDOFF.x, car.z - HANDOFF.z);

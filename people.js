@@ -60,6 +60,12 @@ const FIG = {
   petRobotBody: new THREE.BoxGeometry(0.3, 0.27, 0.28),
   petRobotFace: new THREE.BoxGeometry(0.18, 0.1, 0.035),
   petAntenna: new THREE.CylinderGeometry(0.018, 0.018, 0.13, 5),
+  dogBedBase: new THREE.BoxGeometry(1.24, 0.13, 0.94),
+  dogBedPad: new THREE.BoxGeometry(1.04, 0.14, 0.72),
+  dogBedSide: new THREE.BoxGeometry(0.15, 0.19, 0.78),
+  dogBedEnd: new THREE.BoxGeometry(0.92, 0.17, 0.13),
+  dogBedMark: new THREE.SphereGeometry(0.075, 10, 8),
+  dogBedBone: new THREE.BoxGeometry(0.16, 0.045, 0.1),
 };
 
 const figMats = new Map();
@@ -192,14 +198,17 @@ function buildCompanion(species) {
   const belly = isFox ? cream : isCat ? 0xdce4e4 : 0xf2dda9;
   add(FIG.petBody, fur, 0, 0.2, 0).scale.set(0.95, 0.8, 1.25);
   add(FIG.petBody, belly, 0, 0.13, 0.07).scale.set(0.68, 0.57, 0.96);
-  add(FIG.petHead, head, 0, 0.35, 0.2).scale.set(isFox ? 0.9 : 1, 0.95, 1.05);
-  add(FIG.petMuzzle, isFox ? cream : belly, 0, 0.27, 0.34).scale.set(isFox ? 0.95 : 0.82, 0.58, isFox ? 1.35 : 0.9);
-  add(FIG.petEye, black, -0.075, 0.39, 0.34).scale.set(0.55, 0.75, 0.45);
-  add(FIG.petEye, black, 0.075, 0.39, 0.34).scale.set(0.55, 0.75, 0.45);
+  const headPivot = new THREE.Group();
+  body.add(headPivot);
+  rig.head = headPivot;
+  add(FIG.petHead, head, 0, 0.35, 0.2, headPivot).scale.set(isFox ? 0.9 : 1, 0.95, 1.05);
+  add(FIG.petMuzzle, isFox ? cream : belly, 0, 0.27, 0.34, headPivot).scale.set(isFox ? 0.95 : 0.82, 0.58, isFox ? 1.35 : 0.9);
+  add(FIG.petEye, black, -0.075, 0.39, 0.34, headPivot).scale.set(0.55, 0.75, 0.45);
+  add(FIG.petEye, black, 0.075, 0.39, 0.34, headPivot).scale.set(0.55, 0.75, 0.45);
   const earGeo = isCat || isFox ? FIG.petEar : FIG.petWing;
   const earColor = isFox ? 0xb54e2f : fur;
   for (const side of [-1, 1]) {
-    const ear = add(earGeo, earColor, side * 0.11, isCat || isFox ? 0.52 : 0.43, 0.17);
+    const ear = add(earGeo, earColor, side * 0.11, isCat || isFox ? 0.52 : 0.43, 0.17, headPivot);
     if (isCat || isFox) ear.rotation.z = side * -0.2;
     else ear.scale.set(0.62, 0.9, 0.45);
     for (const z of [-0.13, 0.14]) {
@@ -241,7 +250,7 @@ function dressCompanion(rig, tier) {
 function makeCompanion(species, id) {
   const rig = buildCompanion(species);
   const data = companionById(id);
-  Object.assign(rig, { id, sfx: data?.sfx || null, tier: bondTier(bondOf(id)), reactCd: 0, petCd: 0, carHopT: 0 });
+  Object.assign(rig, { id, sfx: data?.sfx || null, tier: bondTier(bondOf(id)), reactCd: 0, petCd: 0, mode: 'roam', action: 'wander', actionTime: 0, decisionTime: 0.2 + Math.random() * 0.3, goal: null, yaw: 0, speed: 0, fatigue: 0, socialCooldown: 0 });
   dressCompanion(rig, rig.tier);
   return rig;
 }
@@ -250,8 +259,36 @@ const figures = new Set();
 const companions = new Set();
 
 let valetFig = null;
+let activeCompanion = null;
+let dogBed = null;
 
-function makePerson(role, withCompanion = false) {
+function createDogBed() {
+  if (dogBed) return dogBed;
+  const root = new THREE.Group();
+  const points = [[0, -6.85], [12.4, -6.9], [-12.4, -6.9]];
+  const proxy = { x: 0, z: 0, r: 0.52, role: 'companion', buildingRoute: false, noCollide: false };
+  const point = points.find(([x, z]) => { proxy.x = x; proxy.z = z; return clearWalkerStep(proxy, x, z); }) || points[0];
+  root.position.set(point[0], 0, point[1]);
+  const mesh = (geo, color, x, y, z, sx = 1, sy = 1, sz = 1) => {
+    const part = new THREE.Mesh(geo, figMat(color));
+    part.position.set(x, y, z); part.scale.set(sx, sy, sz);
+    part.castShadow = true; part.receiveShadow = true; part.raycast = () => {};
+    root.add(part);
+    return part;
+  };
+  mesh(FIG.dogBedBase, 0x493129, 0, 0.08, 0);
+  mesh(FIG.dogBedPad, 0xd88774, 0, 0.19, 0);
+  for (const x of [-0.52, 0.52]) mesh(FIG.dogBedSide, 0xf0b799, x, 0.19, 0);
+  for (const z of [-0.34, 0.34]) mesh(FIG.dogBedEnd, 0xf0b799, 0, 0.18, z);
+  mesh(FIG.dogBedMark, 0xffe8c8, -0.08, 0.27, 0);
+  mesh(FIG.dogBedMark, 0xffe8c8, 0.08, 0.27, 0);
+  mesh(FIG.dogBedBone, 0xffe8c8, 0, 0.27, 0);
+  dogBed = { root, x: point[0], z: point[1] };
+  scene.add(root);
+  return dogBed;
+}
+
+function makePerson(role) {
   if (role === 'dog') return makeDog();
   const valet = role === 'valet' || role === 'rival' || role === 'doorman';
   const skin = pick(SKIN_TONES);
@@ -338,14 +375,6 @@ function makePerson(role, withCompanion = false) {
     }
   }
 
-  let companionRig = null;
-  if (role === 'valet' && withCompanion) {
-    const companion = equippedCompanion();
-    if (companion) {
-      companionRig = makeCompanion(companion.species, companion.id);
-    }
-  }
-
   const shadow = new THREE.Mesh(SHADOW_GEO, SHADOW_MAT);                  // blob shadow, like the cars
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.03;
@@ -353,11 +382,11 @@ function makePerson(role, withCompanion = false) {
   shadow.raycast = () => {};
   root.add(shadow);
 
-  return { role, root, upper, legL, legR, armL, armR, bag, companionRig };
+  return { role, root, upper, legL, legR, armL, armR, bag };
 }
 
-export function spawnFigure(role, x, z, yaw = 0, withCompanion = false) {
-  const f = makePerson(role, withCompanion);
+export function spawnFigure(role, x, z, yaw = 0) {
+  const f = makePerson(role);
   Object.assign(f, {
     anim: 'idle', moveAnim: 'walk', after: 'idle', t: Math.random() * 6, yaw,
     path: null, speed: 0, onDone: null, delay: 0, life: null, poof: null, popIn: 0,
@@ -367,19 +396,6 @@ export function spawnFigure(role, x, z, yaw = 0, withCompanion = false) {
   f.root.position.set(x, 0.02, z);
   f.root.rotation.y = yaw;
   f.root.scale.setScalar(0.001);
-  if (f.companionRig) {
-    const pet = f.companionRig;
-    companions.add(pet);
-    pet.owner = f;
-    pet.mode = 'follow';
-    pet.x = x + Math.cos(yaw) * 0.62 + Math.sin(yaw) * -0.55;
-    pet.z = z - Math.sin(yaw) * 0.62 + Math.cos(yaw) * -0.55;
-    pet.root.position.x = pet.x;
-    pet.root.position.z = pet.z;
-    pet.root.rotation.y = yaw;
-    pet.root.scale.setScalar(0.001);
-    scene.add(pet.root);
-  }
   scene.add(f.root);
   figures.add(f);
   return f;
@@ -400,10 +416,6 @@ export function poof(f) { if (f && f.poof === null) f.poof = 0.25; }
 
 export function removeFigure(f) {
   if (!f) return;
-  if (f.companionRig) {
-    scene.remove(f.companionRig.root);
-    companions.delete(f.companionRig);
-  }
   scene.remove(f.root);
   figures.delete(f);
   if (valetFig === f) valetFig = null;
@@ -411,8 +423,12 @@ export function removeFigure(f) {
 
 export function clearFigures() {
   for (const f of [...figures]) removeFigure(f);
-  for (const pet of companions) scene.remove(pet.root);
+  for (const pet of companions) {
+    scene.remove(pet.root);
+  }
   companions.clear();
+  activeCompanion = null;
+  if (dogBed) { scene.remove(dogBed.root); dogBed = null; }
   valetFig = null;
 }
 
@@ -439,26 +455,158 @@ function posePerson(f, dt) {
     f.armR.rotation.z = 2.5 + Math.sin(f.t * 11) * 0.28;
   }
   if (f.bag && v < 4) f.armL.rotation.x = -sw * amp * 0.3;     // a heavy bag swings less
-  f.upper.rotation.x = f.leanS;
+  if (f.anim === 'pet') {
+    f.armR.rotation.x = -1.35 + Math.sin(f.t * 7) * 0.12;
+    f.armR.rotation.z = 0.18;
+    f.armL.rotation.x = -0.75;
+    f.armL.rotation.z = -0.12;
+  }
+  if (f.anim === 'cuddle') {
+    f.armR.rotation.x = -1.1 + Math.sin(f.t * 5) * 0.06;
+    f.armL.rotation.x = -1.1 - Math.sin(f.t * 5) * 0.06;
+    f.armR.rotation.z = 0.42;
+    f.armL.rotation.z = -0.42;
+  }
+  f.upper.rotation.x = f.anim === 'cuddle' ? 0.28 : f.anim === 'pet' ? 0.18 : f.leanS;
   f.upper.position.y = bob;
 }
 
-const CAR_SEAT = { side: 0.5, back: 0.1, y: 0.72, scale: 1.15 };
-const seatPos = (car) => ({
-  x: car.x - Math.sin(car.yaw) * CAR_SEAT.back + Math.cos(car.yaw) * CAR_SEAT.side,
-  z: car.z - Math.cos(car.yaw) * CAR_SEAT.back - Math.sin(car.yaw) * CAR_SEAT.side,
-});
 const earnsRewards = () => !rush.debugRun && !rush.sceneLab && !rush.tutorialRun && !tutorial.on;
+const REST_EXERTION = 18;
+const REST_TIME = 15;
+const PARROT_PLAYER_PHASE = 12;
+const PARROT_INDEPENDENT_PHASE = 12;
+const COMPANION_PATROL = [
+  [DROPOFF.x + 0.9, DROPOFF.z - 0.8], [-11.5, 2.4], [-7.2, 3.8], [-3.6, -1.7],
+  [0, 3.8], [0, -1.7], [3.6, -1.7], [7.2, 3.8], [11.4, 2.4],
+  [HANDOFF.x - 0.9, HANDOFF.z - 0.8], [11.8, -5.9], [5.5, -6.4], [0, -6.4], [-5.5, -6.4], [-11.8, -5.9],
+];
 
-export const activePet = () => {
-  const pl = rush.pl;
-  return pl ? pl.companionRig || (pl.fig && pl.fig.companionRig) || null : null;
-};
+function chooseRestSpot(pet) {
+  if (pet.species === 'dog') return dogBed ? { x: dogBed.x, z: dogBed.z } : { x: pet.x, z: pet.z };
+  const proxy = { x: pet.x, z: pet.z, r: 0.22, role: 'companion', buildingRoute: false, noCollide: false };
+  const choices = [];
+  for (let i = 0; i < 18; i++) {
+    const a = i * Math.PI / 9 + pet.phase * 0.13;
+    const radius = 0.65 + (i % 3) * 0.25;
+    const x = pet.x + Math.cos(a) * radius;
+    const z = pet.z + Math.sin(a) * radius;
+    if (clearWalkerStep(proxy, x, z)) choices.push({ x, z });
+  }
+  choices.sort((a, b) => Math.hypot(a.x - pet.x, a.z - pet.z) - Math.hypot(b.x - pet.x, b.z - pet.z));
+  return choices[0] || { x: pet.x, z: pet.z };
+}
+
+function choosePatrolGoal(pet) {
+  const proxy = { x: pet.x, z: pet.z, r: 0.22, role: 'companion', buildingRoute: false, noCollide: false };
+  for (let attempt = 0; attempt < COMPANION_PATROL.length; attempt++) {
+    const index = ((pet.patrolIndex || 0) + attempt) % COMPANION_PATROL.length;
+    const [cx, cz] = COMPANION_PATROL[index];
+    for (let sample = 0; sample < 8; sample++) {
+      const a = sample * Math.PI / 4 + pet.phase * 0.1;
+      const radius = sample === 0 ? 0 : 0.35 + (sample % 2) * 0.35;
+      const x = THREE.MathUtils.clamp(cx + Math.cos(a) * radius, BOUNDS.minX + 0.45, BOUNDS.maxX - 0.45);
+      const z = THREE.MathUtils.clamp(cz + Math.sin(a) * radius, BOUNDS.minZ + 0.45, BOUNDS.maxZ - 0.45);
+      if (clearWalkerStep(proxy, x, z) && Math.hypot(x - pet.x, z - pet.z) > 2.4) {
+        pet.patrolIndex = (index + 1) % COMPANION_PATROL.length;
+        return [x, z];
+      }
+    }
+  }
+  pet.patrolIndex = ((pet.patrolIndex || 0) + 1) % COMPANION_PATROL.length;
+  return [pet.x, pet.z];
+}
+
+function closestMovingCar(pet) {
+  let nearest = null, nearestDistance = 3.4;
+  for (const car of cars) {
+    if (car.speed < 0.35) continue;
+    const distance = carClearance(pet.x, pet.z, car);
+    if (distance < nearestDistance) { nearest = car; nearestDistance = distance; }
+  }
+  return nearest;
+}
+
+function carClearance(x, z, car) {
+  const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+  let distance = Infinity;
+  for (const offset of CAR_BODY_OFFSETS) distance = Math.min(distance, Math.hypot(x - (car.x + fx * offset), z - (car.z + fz * offset)) - CAR_BODY_RADIUS);
+  return distance;
+}
+
+function chooseFleeGoal(pet, car) {
+  const away = Math.atan2(pet.x - car.x, pet.z - car.z);
+  const proxy = { x: pet.x, z: pet.z, r: 0.22, role: 'companion', buildingRoute: false, noCollide: false };
+  const choices = [];
+  for (const radius of [3.8, 5.2]) for (const turn of [0, 0.55, -0.55, 1.05, -1.05, 1.7, -1.7, Math.PI]) {
+    const angle = away + turn;
+    const x = pet.x + Math.sin(angle) * radius, z = pet.z + Math.cos(angle) * radius;
+    if (clearWalkerStepIgnoringCar(proxy, x, z, car)) choices.push({ x, z, score: -carClearance(x, z, car) + Math.hypot(x - pet.x, z - pet.z) * 0.12 });
+  }
+  choices.sort((a, b) => a.score - b.score);
+  return choices[0] ? [choices[0].x, choices[0].z] : [pet.x, pet.z];
+}
+
+function cancelGuestPlay(pet) {
+  const guest = pet.socialGuest;
+  if (guest?.interactionPet === pet) {
+    guest.interactionTime = 0;
+    guest.interactionPet = null;
+    guest.interactionAnimation = null;
+    guest.anim = guest.after;
+  }
+  pet.socialGuest = null;
+  pet.socialTarget = null;
+}
+
+function findSocialGuest(pet) {
+  return [...figures]
+    .filter((f) => (f.role === 'guest' || f.role === 'doorman') && f.poof === null && f.popIn >= 0.1 && !(f.interactionTime > 0) && !f.noCollide
+      && f.root.position.x >= BOUNDS.minX && f.root.position.x <= BOUNDS.maxX
+      && f.root.position.z >= BOUNDS.minZ + 0.2 && f.root.position.z <= BOUNDS.maxZ)
+    .map((fig) => ({ fig, d: Math.hypot(fig.root.position.x - pet.x, fig.root.position.z - pet.z) }))
+    .filter((candidate) => candidate.d < 22)
+    .sort((a, b) => a.d - b.d)[0]?.fig || null;
+}
+
+function parrotShoulderPoint(player) {
+  const figure = player?.fig;
+  if (!figure) return null;
+  const yaw = figure.root.rotation.y;
+  const sideX = Math.cos(yaw), sideZ = -Math.sin(yaw);
+  const forwardX = Math.sin(yaw), forwardZ = Math.cos(yaw);
+  return { x: figure.root.position.x - sideX * 0.68 + forwardX * 0.08, z: figure.root.position.z - sideZ * 0.68 + forwardZ * 0.08, yaw };
+}
+
+export const activePet = () => activeCompanion;
+
+export function spawnEquippedCompanion() {
+  const data = equippedCompanion();
+  if (!data) return null;
+  if (activeCompanion) { scene.remove(activeCompanion.root); companions.delete(activeCompanion); }
+  const pet = makeCompanion(data.species, data.id);
+  if (data.species === 'dog') pet.bed = createDogBed();
+  const proxy = { x: 0, z: 0, r: 0.22, role: 'companion', buildingRoute: false, noCollide: false };
+  const candidates = [[-12.2, 5.8], [11.8, 5.8], [-11.8, -5.8], [11.8, -5.8], [0, 7.2], [0, -7.2]];
+  let point = candidates.find(([x, z]) => { proxy.x = x; proxy.z = z; return clearWalkerStep(proxy, x, z); }) || [0, 0];
+  pet.x = point[0]; pet.z = point[1]; pet.yaw = Math.random() * Math.PI * 2;
+  if (pet.species === 'parrot' && rush.pl?.mode === 'foot' && rush.pl.fig) {
+    const shoulder = parrotShoulderPoint(rush.pl);
+    pet.x = shoulder.x; pet.z = shoulder.z; pet.yaw = shoulder.yaw;
+    pet.parrotCycle = 'player'; pet.playerPhaseTime = PARROT_PLAYER_PHASE;
+    pet.shoulderState = 'perched';
+    pet.action = 'shoulder'; pet.actionTime = 999;
+  }
+  pet.root.position.set(pet.x, pet.hover ? 0.32 : 0.02, pet.z);
+  pet.root.rotation.y = pet.yaw; pet.root.scale.setScalar(0.001);
+  companions.add(pet); activeCompanion = pet; scene.add(pet.root);
+  return pet;
+}
 
 function petSay(pet, event, chance = 1) {
   if (Math.random() >= chance) return;
   const lines = companionById(pet.id)?.voice?.[event];
-  if (lines?.length) bubble(lines[Math.floor(Math.random() * lines.length)], pet.x, pet.z, pet.mode === 'carFollow' ? 1.9 : 1.5, true);
+  if (lines?.length) bubble(lines[Math.floor(Math.random() * lines.length)], pet.x, pet.z, pet.hover ? 1.8 : 1.35, true);
   if (pet.sfx && event !== 'sleep') audio.play('pet', 0, pet.sfx);
 }
 
@@ -467,18 +615,15 @@ const ACTION_TIME = { hop: 0.9, sit: 1.8, sniff: 1.3 };
 
 export function companionReact(pet, event) {
   if (!pet || (pet.reactCd > 0 && event !== 'pet')) return;
+  if (['sleep', 'resting', 'restApproach', 'socialPetting', 'guestCuddle'].includes(pet.action)) return;
   pet.reactCd = 1;
-  if (pet.mode === 'follow' || pet.mode === 'perch') {
-    if (pet.mode === 'perch') { pet.mode = 'follow'; pet.perchCooldown = 2.2; }
-    let action = REACT_ACTION[event] || 'hop';
-    if (pet.hover || pet.species === 'parrot') action = event === 'bump' || event === 'rival' ? 'flutter' : 'trick';
-    if (pet.species === 'cat' && event === 'bump') action = 'groom';
-    pet.action = action; pet.goal = null;
-    const trickTime = pet.species === 'parrot' ? 1.5 : pet.species === 'dog' ? 1.35 : 1.25;
-    pet.actionTime = action === 'trick' ? trickTime : action === 'flutter' ? 1.3 : action === 'groom' ? 1.5 : ACTION_TIME[action] || 0.9;
-    pet.decisionTime = Math.max(pet.decisionTime, 3);
-  } else if (pet.mode === 'inCar' || pet.mode === 'carFollow') pet.carHopT = 0.5;
-  else return;
+  let action = REACT_ACTION[event] || 'hop';
+  if (pet.hover || pet.species === 'parrot') action = event === 'bump' || event === 'rival' ? 'flutter' : 'trick';
+  if (pet.species === 'cat' && event === 'bump') action = 'groom';
+  pet.action = action; pet.goal = null;
+  pet.socialTarget = null;
+  pet.actionTime = action === 'trick' ? (pet.species === 'parrot' ? 1.5 : pet.species === 'dog' ? 1.35 : 1.25) : action === 'flutter' ? 1.3 : action === 'groom' ? 1.5 : ACTION_TIME[action] || 0.9;
+  pet.decisionTime = Math.max(pet.decisionTime, 2);
   if (pet.species === 'parrot' && lastBubble && event !== 'pet' && Math.random() < 0.5) {
     pet.mimicText = lastBubble; pet.mimicIn = 1.4; return;
   }
@@ -487,7 +632,7 @@ export function companionReact(pet, event) {
 
 export function petThePet() {
   const pet = activePet();
-  if (!pet || pet.petCd > 0 || !['follow', 'perch', 'inCar', 'carFollow'].includes(pet.mode)) return false;
+  if (!pet || pet.petCd > 0 || ['sleep', 'resting', 'restApproach', 'socialPetting', 'guestCuddle'].includes(pet.action)) return false;
   pet.petCd = 0.7;
   companionReact(pet, 'pet');
   for (let i = 0; i < 3; i++) puff(pet.x + (Math.random() - 0.5) * 0.4, pet.root.position.y + 0.55, pet.z + (Math.random() - 0.5) * 0.4, { color: 0xff6f91, size: 0.3, life: 0.9, vy: 1, grow: 1.5, opacity: 0.9, add: true });
@@ -497,7 +642,7 @@ export function petThePet() {
 
 export function tapPetAt(clientX, clientY) {
   const pet = activePet();
-  if (!pet || pet.mode === 'boarding' || pet.mode === 'exiting') return false;
+  if (!pet) return false;
   const point = worldToScreen(pet.x, pet.z, pet.root.position.y + 0.3);
   return Math.hypot(point.x - clientX, point.y - clientY) <= 46 && petThePet();
 }
@@ -513,253 +658,281 @@ function petFindCoins(pet) {
 }
 
 function updateCompanion(pet, dt) {
-  pet.phase += dt * (pet.speed > 0.3 ? 9 : 2.3);
+  pet.phase += dt * (pet.speed > 0.3 ? 9 : 2.2);
   pet.actionTime = Math.max(0, pet.actionTime - dt);
   pet.reactCd = Math.max(0, (pet.reactCd || 0) - dt);
   pet.petCd = Math.max(0, (pet.petCd || 0) - dt);
-  pet.carHopT = Math.max(0, (pet.carHopT || 0) - dt);
-  if (pet.mimicIn > 0 && (pet.mimicIn -= dt) <= 0) { bubble(pet.mimicText, pet.x, pet.z, pet.mode === 'carFollow' ? 1.9 : 1.6, true); audio.play('pet', 0, 'chirp'); }
-  if (pet.mode === 'boarding' || pet.mode === 'exiting') {
-    const b = pet.boarding;
-    b.time = Math.min(b.duration, b.time + dt);
-    const t = b.time / b.duration, ease = t * t * (3 - 2 * t);
-    pet.x = THREE.MathUtils.lerp(b.fromX, b.toX, ease);
-    pet.z = THREE.MathUtils.lerp(b.fromZ, b.toZ, ease);
-    const jumpHeight = pet.mode === 'boarding' ? 0.55 : 0.32;
-    pet.root.position.set(pet.x, THREE.MathUtils.lerp(b.fromY, b.toY, ease) + Math.sin(t * Math.PI) * jumpHeight, pet.z);
-    const turn = Math.atan2(Math.sin(b.yaw - pet.root.rotation.y), Math.cos(b.yaw - pet.root.rotation.y));
-    pet.root.rotation.y += turn * (1 - Math.exp(-dt * 7));
-    pet.root.scale.setScalar(pet.mode === 'boarding' ? THREE.MathUtils.lerp(1.3, CAR_SEAT.scale, ease) : THREE.MathUtils.lerp(CAR_SEAT.scale, 1.3, ease));
-    if (t >= 1) {
-      pet.boarding = null;
-      if (pet.mode === 'boarding') pet.mode = 'inCar';
-      else { pet.mode = 'follow'; pet.goal = null; pet.root.position.y = 0.02; }
-    }
-    return;
-  }
-  if (pet.mode === 'inCar' && pet.car) {
-    const car = pet.car, seat = seatPos(car), speed = Math.min(1, car.speed / 4);
-    pet.x = seat.x; pet.z = seat.z;
-    const hop = pet.carHopT > 0 ? Math.sin((1 - pet.carHopT / 0.5) * Math.PI) * 0.2 : 0;
-    pet.root.position.set(pet.x, CAR_SEAT.y + (pet.hover ? 0.2 : 0) + hop + Math.sin(pet.phase * 1.3) * 0.015 * (0.4 + speed), pet.z);
-    const want = car.yaw + 0.5;
-    pet.root.rotation.y += Math.atan2(Math.sin(want - pet.root.rotation.y), Math.cos(want - pet.root.rotation.y)) * Math.min(1, dt * 6);
-    if (pet.tail) pet.tail.rotation.y = Math.sin(pet.phase * 1.8) * (0.3 + speed * 0.4);
-    if (pet.head) pet.head.rotation.x = -speed * 0.15;
-    pet.legs.forEach((leg) => { leg.rotation.x = 0; });
-    pet.body.scale.set(1, 1, 1); pet.body.position.y = 0;
-    pet.root.scale.setScalar(CAR_SEAT.scale);
-    return;
-  }
-  if (pet.mode === 'carFollow' && pet.car) {
-    const car = pet.car, fx = Math.sin(car.yaw), fz = Math.cos(car.yaw), sx = Math.cos(car.yaw), sz = -Math.sin(car.yaw);
-    const tx = car.x - fx * 2.05 + sx * 0.72, tz = car.z - fz * 2.05 + sz * 0.72;
-    const dx = tx - pet.x, dz = tz - pet.z, d = Math.hypot(dx, dz);
-    const step = Math.min(d * (1 - Math.exp(-dt * 5)), (d > 4 ? 7 : 5.2) * dt);
-    if (d > 0.001) { pet.x += dx / d * step; pet.z += dz / d * step; }
-    pet.yaw = car.yaw + 0.25;
-    pet.root.position.set(pet.x, 1.0 + Math.sin(pet.phase * 0.55) * 0.08 + (pet.carHopT > 0 ? Math.sin((1 - pet.carHopT / 0.5) * Math.PI) * 0.3 : 0), pet.z);
-    pet.root.rotation.y += Math.atan2(Math.sin(pet.yaw - pet.root.rotation.y), Math.cos(pet.yaw - pet.root.rotation.y)) * Math.min(1, dt * 4);
-    pet.wings.forEach((wing, i) => { wing.rotation.z = Math.sin(pet.phase * 5 + i * Math.PI) * 0.72; });
-    pet.root.scale.setScalar(1.3);
-    return;
-  }
-
-  const owner = pet.owner;
-  if (!owner || owner.poof !== null) return;
-  const pos = owner.root.position;
-  const yaw = owner.root.rotation.y;
-  const forwardX = Math.sin(yaw), forwardZ = Math.cos(yaw);
-  const sideX = Math.cos(yaw), sideZ = -Math.sin(yaw);
-  const distance = Math.hypot(pet.x - pos.x, pet.z - pos.z);
-
-  if (pet.species === 'parrot') {
-    const running = owner.anim === 'run' && owner.vs > 0.55;
-    pet.stillTime = !running && owner.vs < 0.08 ? (pet.stillTime || 0) + dt : 0;
-    pet.perchCooldown = Math.max(0, (pet.perchCooldown || 0) - dt);
-    pet.perchTrickTime = (pet.perchTrickTime ?? 14) - dt;
-    if (running && pet.mode === 'perch') {
-      pet.mode = 'follow'; pet.goal = null;
-      pet.takeoffTime = 0.52;
-      pet.action = 'flutter'; pet.actionTime = 0.52;
-    }
-    else if (pet.stillTime >= 1.5 && pet.perchCooldown <= 0) pet.mode = 'perch';
-    if (pet.mode === 'perch') {
-      if (pet.perchTrickTime <= 0) {
-        pet.mode = 'follow'; pet.action = 'trick'; pet.actionTime = 1.5; pet.goal = null;
-        pet.perchCooldown = 2.2; pet.perchTrickTime = 22 + Math.random() * 18;
-      } else {
-        const tx = pos.x + sideX * 0.2 + forwardX * 0.04;
-        const tz = pos.z + sideZ * 0.2 + forwardZ * 0.04;
-        const blend = 1 - Math.exp(-dt * 8);
-        pet.x += (tx - pet.x) * blend; pet.z += (tz - pet.z) * blend;
-        pet.root.position.set(pet.x, 0.88 + Math.sin(pet.phase * 0.7) * 0.015, pet.z);
-        pet.yaw = yaw;
-        pet.wings.forEach((wing) => { wing.rotation.z *= Math.exp(-dt * 9); });
-        pet.root.rotation.y += Math.atan2(Math.sin(pet.yaw - pet.root.rotation.y), Math.cos(pet.yaw - pet.root.rotation.y)) * blend;
-        pet.root.scale.setScalar(Math.min(1, Math.min(1, owner.popIn / 0.15)) * 1.3);
-        return;
-      }
-    }
-  }
-
-  if (pet.species === 'cat') {
-    pet.napT = owner.vs < 0.08 ? (pet.napT || 0) + dt : 0;
-    if (pet.action === 'follow' && pet.napT > 6) { pet.action = 'sleep'; pet.actionTime = 99; pet.goal = null; pet.zzzT = 0; }
-    if (pet.action === 'sleep') {
-      pet.zzzT -= dt;
-      if (pet.zzzT <= 0) { pet.zzzT = 3; petSay(pet, 'sleep'); }
-      if (owner.vs > 0.25) { pet.action = 'follow'; pet.actionTime = 0; pet.napT = 0; }
-    }
-  }
-
+  pet.restCooldown = Math.max(0, (pet.restCooldown || 0) - dt);
+  pet.socialCooldown = Math.max(0, (pet.socialCooldown || 0) - dt);
   pet.decisionTime -= dt;
-  if (pet.actionTime <= 0 && pet.action !== 'follow') {
-    if (pet.action === 'sniff' && pet.digFind) petFindCoins(pet);
-    pet.digFind = false;
-    pet.action = 'follow'; pet.goal = null;
-  }
-  pet.takeoffTime = Math.max(0, (pet.takeoffTime || 0) - dt);
-  if (pet.action === 'follow' && pet.decisionTime <= 0 && distance < 2.4) {
-    pet.decisionTime = 6 + Math.random() * 8;
-    const roll = Math.random();
-    if (pet.species === 'dog') {
-      const trickBoost = 0.04 * (pet.tier || 0);
-      if (roll < 0.07 + trickBoost) { pet.action = 'trick'; pet.actionTime = 1.35; pet.goal = null; petSay(pet, 'idle', 0.5); }
-      else if (roll < 0.34 + trickBoost) { pet.action = 'sniff'; pet.actionTime = 1.3 + Math.random() * 1.3; pet.goal = null; pet.digFind = Math.random() < 0.18; }
-      else if (roll < 0.5 + trickBoost) { pet.action = 'sit'; pet.actionTime = 1.8 + Math.random() * 2; pet.goal = null; }
-      else if (roll < 0.56 + trickBoost) { pet.action = 'hop'; pet.actionTime = 0.9; pet.goal = null; }
-      else if (roll < 0.62 + trickBoost) { pet.action = 'spin'; pet.actionTime = 1.4; pet.goal = null; }
-      else if (roll < 0.78 + trickBoost) {
-        pet.action = 'explore'; pet.actionTime = 2 + Math.random() * 1.5;
-        const a = Math.random() * Math.PI * 2, r = 1.1 + Math.random() * 1.1;
-        pet.goal = [pos.x + Math.cos(a) * r, pos.z + Math.sin(a) * r];
-      }
-    } else if ((pet.species === 'cat' || pet.species === 'fox' || pet.species === 'parrot' || pet.species === 'robot') && roll < 0.1 + 0.04 * (pet.tier || 0)) {
-      pet.action = 'trick'; pet.actionTime = pet.species === 'parrot' ? 1.5 : 1.25; pet.goal = null; petSay(pet, 'idle', 0.5);
-    } else if (pet.species === 'cat' && roll < 0.28) { pet.action = 'groom'; pet.actionTime = 1.5; pet.goal = null; }
-    else if (pet.species === 'fox' && roll < 0.25) { pet.action = 'hop'; pet.actionTime = 0.9; pet.goal = null; }
-    else if (pet.species === 'parrot' && roll < 0.3) { pet.action = 'flutter'; pet.actionTime = 1.3; pet.goal = null; }
+  pet.sleepPose = pet.sleepPose || 0;
+  if (pet.mimicIn > 0 && (pet.mimicIn -= dt) <= 0) { bubble(pet.mimicText, pet.x, pet.z, 1.6, true); audio.play('pet', 0, 'chirp'); }
+
+  // A dog gives moving vehicles a wide berth and bolts toward the nearest safe open space.
+  const threat = pet.species === 'dog' && pet.action !== 'sleep' ? closestMovingCar(pet) : null;
+  if (threat && (pet.action !== 'flee' || pet.actionTime < 0.3)) {
+    cancelGuestPlay(pet);
+    pet.action = 'flee'; pet.actionTime = 1.7;
+    pet.goal = chooseFleeGoal(pet, threat);
+    petSay(pet, 'bump', 0.35);
   }
 
-  if (!pet.goal || (pet.action === 'follow' && distance > 1.35)) {
-    const gap = owner.vs > 0.4 ? 0.95 : 0.72;
-    const side = pet.species === 'parrot' ? 0.9 + Math.sin(pet.phase * 0.4) * 0.28 : 0.65 + Math.sin(pet.phase * 0.25) * 0.35;
-    pet.goal = [pos.x - forwardX * gap + sideX * side, pos.z - forwardZ * gap + sideZ * side];
+  if (pet.species === 'parrot' && !['sleep', 'restApproach', 'flee'].includes(pet.action)) {
+    const player = rush.pl;
+    const inCar = player?.mode === 'drive' && !!G.activeCar;
+    pet.parrotCycle ||= 'independent';
+    pet.shoulderState ||= 'free';
+    if (pet.parrotCycle === 'player') pet.playerPhaseTime ??= PARROT_PLAYER_PHASE;
+    else pet.independentPhaseTime ??= PARROT_INDEPENDENT_PHASE;
+
+    if (pet.parrotCycle === 'independent') {
+      pet.independentPhaseTime = Math.max(0, pet.independentPhaseTime - dt);
+      // Let guest greetings finish cleanly before the bird switches back to its owner.
+      const finishingGuestPlay = ['social', 'socialPetting', 'guestCuddle'].includes(pet.action);
+      if (pet.independentPhaseTime <= 0 && !finishingGuestPlay) {
+        pet.parrotCycle = 'player';
+        pet.playerPhaseTime = 0;
+        pet.parrotPlayerMode = null;
+        pet.shoulderState = inCar ? 'carFollow' : 'approach';
+        if (inCar) pet.playerPhaseTime = PARROT_PLAYER_PHASE;
+        else pet.parrotLandingStartsPhase = true;
+      }
+      if (pet.parrotCycle === 'independent') {
+        // This half belongs to the companion: no shoulder attachment or player/car tracking.
+        if (pet.shoulderState !== 'free' || pet.action === 'flightFollow' || pet.action === 'shoulder') {
+          pet.shoulderState = 'free'; pet.action = 'takeoff'; pet.actionTime = 0.45;
+          pet.goal = choosePatrolGoal(pet);
+        }
+      }
+    }
+
+    if (pet.parrotCycle === 'player') {
+      if (inCar) {
+        // A fresh 12-second car-follow window begins when the player boards.
+        if (pet.parrotPlayerMode !== 'drive') pet.playerPhaseTime = PARROT_PLAYER_PHASE;
+        pet.parrotPlayerMode = 'drive';
+        pet.shoulderState = 'carFollow';
+        pet.playerPhaseTime = Math.max(0, pet.playerPhaseTime - dt);
+        const car = G.activeCar, yaw = car.yaw;
+        const forwardX = Math.sin(yaw), forwardZ = Math.cos(yaw);
+        const sideX = Math.cos(yaw), sideZ = -Math.sin(yaw);
+        pet.goal = [car.x + sideX * 1.85 - forwardX * 0.5, car.z + sideZ * 1.85 - forwardZ * 0.5];
+        pet.action = 'flightFollow'; pet.actionTime = 999; pet.flightTargetY = 1.55;
+      } else if (player?.mode === 'foot' && player.fig) {
+        pet.parrotPlayerMode = 'foot';
+        if (pet.shoulderState === 'carFollow') pet.shoulderState = 'approach';
+        if (pet.shoulderState === 'perched') pet.playerPhaseTime = Math.max(0, pet.playerPhaseTime - dt);
+        if (pet.shoulderState === 'free') pet.shoulderState = 'approach';
+
+        const target = parrotShoulderPoint(player);
+        if (target) {
+          pet.yaw = target.yaw;
+          if (pet.shoulderState === 'approach') {
+            pet.goal = [target.x, target.z]; pet.action = 'shoulderApproach'; pet.actionTime = 999;
+            if (Math.hypot(target.x - pet.x, target.z - pet.z) < 0.72) {
+              pet.shoulderState = 'landing'; pet.shoulderTo = target;
+              pet.shoulderFrom = { x: pet.x, z: pet.z, y: pet.root.position.y };
+              pet.action = 'shoulderLand'; pet.actionTime = 0.55; pet.goal = null;
+            }
+          } else if (pet.shoulderState === 'landing') {
+            pet.shoulderTo = target;
+            if (pet.actionTime <= 0) {
+              pet.shoulderState = 'perched';
+              if (pet.parrotLandingStartsPhase) pet.playerPhaseTime = PARROT_PLAYER_PHASE;
+              pet.parrotLandingStartsPhase = false;
+              pet.action = 'shoulder'; pet.actionTime = 999; pet.goal = null;
+            }
+          } else if (pet.shoulderState === 'perched') {
+            pet.action = 'shoulder'; pet.actionTime = 999; pet.goal = null;
+          }
+        }
+      }
+
+      const phaseComplete = pet.parrotPlayerMode === 'drive'
+        ? pet.playerPhaseTime <= 0
+        : pet.shoulderState === 'perched' && pet.playerPhaseTime <= 0;
+      if (phaseComplete) {
+        pet.parrotCycle = 'independent'; pet.independentPhaseTime = PARROT_INDEPENDENT_PHASE;
+        pet.parrotPlayerMode = null; pet.shoulderState = 'free';
+        pet.action = 'takeoff'; pet.actionTime = 0.5; pet.goal = choosePatrolGoal(pet);
+      }
+    }
   }
+
+  // A nap is an autonomous need: player movement and other events cannot interrupt its full 15 seconds.
+  if (pet.action === 'sleep') {
+    pet.sleepTime = Math.max(0, (pet.sleepTime || 0) - dt);
+    pet.zzzT = (pet.zzzT || 0) - dt;
+    if (pet.zzzT <= 0) {
+      pet.zzzT = 2.1 + Math.random() * 0.8;
+      bubble('Z z z', pet.x, pet.z, pet.hover ? 1.8 : 1.2, true);
+    }
+    if (pet.sleepTime <= 0) {
+      pet.action = 'wake'; pet.actionTime = 1.1; pet.restCooldown = 24 + Math.random() * 18;
+      pet.fatigue = 0; pet.decisionTime = 1.5;
+    }
+  } else {
+    const activePlay = pet.action === 'social' || pet.action === 'socialPetting' || pet.action === 'guestCuddle' || pet.action === 'flightFollow' || pet.action === 'trick' || pet.action === 'hop' || pet.action === 'flutter';
+    const exerting = pet.speed > 1.7 || activePlay;
+    pet.fatigue = Math.min(REST_EXERTION, Math.max(0, (pet.fatigue || 0) + dt * (exerting ? 1 : -0.1)));
+    if (pet.fatigue >= REST_EXERTION && pet.restCooldown <= 0 && pet.action !== 'restApproach' && pet.action !== 'socialPetting' && pet.action !== 'guestCuddle' && pet.action !== 'flee') {
+      if (pet.species === 'parrot') pet.shoulderState = 'free';
+      pet.restSpot = chooseRestSpot(pet);
+      pet.goal = [pet.restSpot.x, pet.restSpot.z];
+      pet.action = 'restApproach'; pet.socialTarget = null;
+    }
+    if (pet.action === 'restApproach') {
+      if (pet.restSpot && Math.hypot(pet.restSpot.x - pet.x, pet.restSpot.z - pet.z) < 0.24) {
+        if (pet.species === 'dog') { pet.yaw = 0; pet.moveYaw = 0; }
+        pet.action = 'sleep'; pet.sleepTime = REST_TIME; pet.zzzT = 0.45; pet.goal = null;
+      }
+    } else if (pet.action === 'social' && pet.socialTarget) {
+      const guest = pet.socialTarget;
+      if (guest.poof !== null || guest.noCollide || guest.interactionTime > 0
+        || guest.root.position.z < BOUNDS.minZ + 0.2 || guest.root.position.z > BOUNDS.maxZ) {
+        pet.action = 'wander'; pet.socialTarget = null; pet.goal = null; pet.decisionTime = 0.4;
+      } else {
+        // Keep approaching the guest's current position while they walk around the lot.
+        const dx = pet.x - guest.root.position.x, dz = pet.z - guest.root.position.z;
+        const d = Math.max(0.001, Math.hypot(dx, dz));
+        pet.goal = [guest.root.position.x + dx / d * 0.78, guest.root.position.z + dz / d * 0.78];
+        pet.yaw = Math.atan2(guest.root.position.x - pet.x, guest.root.position.z - pet.z);
+        if (d < 1.05) {
+          const cuddle = pet.species !== 'parrot'
+            && Math.hypot(guest.root.position.x - HANDOFF.x, guest.root.position.z - HANDOFF.z) < 4.8
+            && Math.random() < 0.32;
+          pet.action = cuddle ? 'guestCuddle' : 'socialPetting'; pet.actionTime = 4.6; pet.goal = null;
+          guest.interactionTime = 4.6; guest.interactionPet = pet;
+          guest.interactionAnimation = cuddle ? 'cuddle' : 'pet';
+          pet.socialGuest = guest;
+          guest.yaw = Math.atan2(pet.x - guest.root.position.x, pet.z - guest.root.position.z);
+          pet.yaw = Math.atan2(guest.root.position.x - pet.x, guest.root.position.z - pet.z);
+          pet.socialTarget = null; pet.socialCooldown = 0.2;
+          bubble('What a sweet buddy!', guest.root.position.x, guest.root.position.z, 1.75, true);
+          for (let i = 0; i < 3; i++) puff(pet.x + (Math.random() - 0.5) * 0.3, pet.root.position.y + 0.6, pet.z + (Math.random() - 0.5) * 0.3, { color: 0xff83ad, size: 0.22, life: 0.85, vy: 0.8, grow: 1.4, opacity: 0.9, add: true });
+          petSay(pet, 'pet');
+        }
+      }
+    } else if (pet.action === 'socialPetting' || pet.action === 'guestCuddle') {
+      if (pet.socialGuest && (pet.socialGuest.poof !== null || pet.socialGuest.noCollide)) {
+        pet.socialGuest = null; pet.action = 'happy'; pet.actionTime = 0.35; pet.decisionTime = 0.1;
+      } else if (pet.actionTime <= 0) {
+        pet.socialGuest = null; pet.action = 'happy'; pet.actionTime = 0.3; pet.decisionTime = 0.05; pet.socialCooldown = 0;
+      }
+    } else if (pet.actionTime <= 0 && !['restApproach', 'sleep'].includes(pet.action)) {
+      pet.action = 'wander';
+      if (pet.decisionTime <= 0) {
+        pet.decisionTime = 0.8 + Math.random() * 0.7;
+        if (pet.fatigue >= REST_EXERTION && pet.restCooldown <= 0) {
+          pet.restSpot = chooseRestSpot(pet);
+          pet.goal = [pet.restSpot.x, pet.restSpot.z];
+          pet.action = 'restApproach';
+        } else if (pet.socialCooldown <= 0.35) {
+          const guest = findSocialGuest(pet);
+          if (guest) { pet.action = 'social'; pet.socialTarget = guest; }
+        }
+        if (pet.action === 'wander') {
+          pet.goal = choosePatrolGoal(pet);
+          const antics = Math.random();
+          if (pet.species === 'dog' && antics < 0.13) { pet.action = 'sniff'; pet.actionTime = 1.2 + Math.random(); pet.goal = null; }
+          else if (pet.species === 'cat' && antics < 0.16) { pet.action = 'groom'; pet.actionTime = 1.5; pet.goal = null; }
+          else if (pet.species === 'fox' && antics < 0.18) { pet.action = 'hop'; pet.actionTime = 0.9; pet.goal = null; }
+          else if (pet.species === 'parrot' && antics < 0.22) { pet.action = 'flutter'; pet.actionTime = 1.2; pet.goal = null; }
+          else if (pet.species === 'robot' && antics < 0.2) { pet.action = 'spin'; pet.actionTime = 1.2; pet.goal = null; }
+          if (pet.action !== 'wander') petSay(pet, 'idle', 0.25);
+        }
+      }
+    }
+  }
+
+  const still = ['sleep', 'socialPetting', 'guestCuddle', 'sniff', 'groom', 'hop', 'trick', 'flutter', 'spin', 'wake', 'happy'];
   let dx = pet.goal ? pet.goal[0] - pet.x : 0, dz = pet.goal ? pet.goal[1] - pet.z : 0;
-  let d = Math.hypot(dx, dz);
-  let speed = pet.action === 'explore' ? 2.25 : owner.vs > 2.5 || distance > 2.2 ? 4.8 : 2.65;
-  if (pet.species === 'cat') speed *= 0.78;
-  if (pet.species === 'parrot' || pet.species === 'robot') speed *= 1.15;
-  const stillActions = ['sniff', 'sit', 'spin', 'hop', 'groom', 'flutter', 'trick', 'sleep'];
-  let moving = d > 0.12 && !stillActions.includes(pet.action);
-  if (distance > 3.4) { pet.action = 'follow'; pet.goal = [pos.x - forwardX * 0.7, pos.z - forwardZ * 0.7]; dx = pet.goal[0] - pet.x; dz = pet.goal[1] - pet.z; d = Math.hypot(dx, dz); moving = d > 0.12; speed = 5.5; }
-  if (moving && d > 0) {
-    const step = Math.min(d, speed * dt), targetYaw = Math.atan2(dx, dz);
-    const currentYaw = pet.moveYaw ?? targetYaw;
-    const turn = Math.atan2(Math.sin(targetYaw - currentYaw), Math.cos(targetYaw - currentYaw));
-    pet.moveYaw = currentYaw + THREE.MathUtils.clamp(turn, -4.8 * dt, 4.8 * dt);
+  let distance = Math.hypot(dx, dz);
+  let moving = distance > 0.12 && !still.includes(pet.action);
+  let desiredSpeed = pet.action === 'flee' ? 5.1 : pet.action === 'flightFollow' || pet.action === 'shoulderApproach' ? 6.4 : pet.action === 'restApproach' ? 1.15 : pet.action === 'social' ? 2.35 : pet.species === 'cat' ? 2.45 : pet.species === 'parrot' ? 3.5 : pet.species === 'robot' ? 3.1 : 3.25;
+  if (pet.action === 'wander' && pet.species === 'dog' && Math.random() < 0.02) desiredSpeed = 4.2;
+  if (moving && distance > 0) {
+    const step = Math.min(distance, desiredSpeed * dt), target = Math.atan2(dx, dz);
+    pet.moveYaw ??= target;
+    const turn = Math.atan2(Math.sin(target - pet.moveYaw), Math.cos(target - pet.moveYaw));
+    pet.moveYaw += THREE.MathUtils.clamp(turn, -4.8 * dt, 4.8 * dt);
     const proxy = { x: pet.x, z: pet.z, r: 0.19, role: 'companion', buildingRoute: false, noCollide: false };
     let chosen = null;
-    const turnStep = Math.max(0.04, 5.2 * dt);
-    for (const offset of [0, turnStep, -turnStep, turnStep * 2, -turnStep * 2, turnStep * 3, -turnStep * 3, Math.PI]) {
-      const a = pet.moveYaw + offset;
-      const x = pet.x + Math.sin(a) * step, z = pet.z + Math.cos(a) * step;
-      if (clearWalkerStep(proxy, x, z)) { chosen = [x, z, a]; break; }
+    for (const offset of [0, 0.55, -0.55, 1.05, -1.05, 1.7, -1.7, Math.PI]) {
+      const a = pet.moveYaw + offset, x = pet.x + Math.sin(a) * step, z = pet.z + Math.cos(a) * step;
+      const clear = pet.action === 'flee' && threat
+        ? clearWalkerStepIgnoringCar(proxy, x, z, threat) && carClearance(x, z, threat) > carClearance(pet.x, pet.z, threat) + 0.01
+        : clearWalkerStep(proxy, x, z);
+      if (clear) { chosen = [x, z, a]; break; }
     }
     if (chosen) { pet.x = chosen[0]; pet.z = chosen[1]; pet.moveYaw = chosen[2]; }
+    else { pet.blockedTime = (pet.blockedTime || 0) + dt; if (pet.blockedTime > 1.1) { pet.goal = null; pet.action = 'wander'; pet.decisionTime = 0.1; pet.blockedTime = 0; } }
     pet.yaw = pet.moveYaw;
-  } else if (pet.action === 'spin' || pet.action === 'trick' && (pet.species === 'dog' || pet.species === 'robot' || pet.species === 'parrot')) pet.yaw += dt * (pet.species === 'robot' ? 6 : 5.2);
+  } else if (pet.action === 'spin' || (pet.action === 'trick' && ['dog', 'robot', 'parrot'].includes(pet.species))) pet.yaw += dt * (pet.species === 'robot' ? 5.5 : 4.6);
 
   const travel = Math.hypot(pet.x - (pet.lastX ?? pet.x), pet.z - (pet.lastZ ?? pet.z));
-  pet.speed += (Math.min(6, travel / Math.max(dt, 1e-4)) - pet.speed) * (1 - Math.exp(-dt * 8));
+  pet.speed += (Math.min(5, travel / Math.max(dt, 1e-4)) - pet.speed) * (1 - Math.exp(-dt * 8));
   pet.lastX = pet.x; pet.lastZ = pet.z;
   const walk = Math.min(1, pet.speed / 2.2);
-  const trickDuration = pet.species === 'parrot' ? 1.5 : pet.species === 'dog' ? 1.35 : 1.25;
-  const trickProgress = pet.action === 'trick' ? 1 - pet.actionTime / trickDuration : 0;
-  const trickArc = pet.action === 'trick' ? Math.sin(Math.PI * THREE.MathUtils.clamp(trickProgress, 0, 1)) : 0;
-  pet.root.position.x = pet.x;
-  pet.root.position.z = pet.z;
-  const turn = Math.atan2(Math.sin(pet.yaw - pet.root.rotation.y), Math.cos(pet.yaw - pet.root.rotation.y));
-  pet.root.rotation.y += turn * (1 - Math.exp(-dt * 7));
+  const trickArc = ['trick', 'hop'].includes(pet.action) ? Math.sin(Math.PI * (1 - pet.actionTime / (pet.species === 'dog' ? 1.35 : 1.25))) : 0;
+  pet.root.position.x = pet.x; pet.root.position.z = pet.z;
+  const yawTurn = Math.atan2(Math.sin(pet.yaw - pet.root.rotation.y), Math.cos(pet.yaw - pet.root.rotation.y));
+  pet.root.rotation.y += yawTurn * (1 - Math.exp(-dt * 7));
 
+  const sleeping = pet.action === 'sleep';
+  const cuddleLift = pet.action === 'guestCuddle' ? 0.5 : 0;
+  pet.cuddleLift = THREE.MathUtils.damp(pet.cuddleLift || 0, cuddleLift, 8, dt);
+  pet.sleepPose += ((sleeping ? 1 : 0) - pet.sleepPose) * Math.min(1, dt * 3.5);
   if (pet.species === 'dog') {
     const stride = Math.sin(pet.phase) * 0.58 * walk;
-    pet.legs.forEach((leg, i) => { leg.rotation.x = stride * (i === 0 || i === 3 ? 1 : -1); });
-    pet.body.position.y = Math.abs(Math.sin(pet.phase * 2)) * 0.035 * walk - (pet.action === 'sit' ? 0.07 : 0);
-    pet.tail.rotation.y = Math.sin(pet.phase * 1.8) * 0.5;
-    pet.head.rotation.x = pet.action === 'sniff' ? 0.42 : pet.action === 'sit' ? -0.12 : Math.sin(pet.phase * 0.5) * 0.035;
-    pet.root.position.y = 0.02 + (pet.action === 'hop' ? Math.sin((1 - pet.actionTime / 0.9) * Math.PI) * 0.36 : trickArc * 0.28);
+    pet.legs.forEach((leg, i) => {
+      const sleepCurl = i === 1 || i === 3 ? -0.55 : 0.48;
+      leg.rotation.x = THREE.MathUtils.lerp(stride * (i === 0 || i === 3 ? 1 : -1), sleepCurl, pet.sleepPose);
+    });
+    if (pet.action === 'socialPetting' || pet.action === 'guestCuddle' || pet.action === 'happy') {
+      pet.legs[1].rotation.x = -0.28 + Math.sin(pet.phase * 4) * 0.13;
+      pet.legs[3].rotation.x = -0.28 - Math.sin(pet.phase * 4) * 0.13;
+    }
+    pet.body.position.y = Math.abs(Math.sin(pet.phase * 2)) * 0.035 * walk - (pet.action === 'sit' ? 0.07 : 0) - pet.sleepPose * 0.11;
+    pet.body.scale.y = 1 - pet.sleepPose * 0.14;
+    pet.body.rotation.z = pet.sleepPose * 0.1;
+    pet.tail.rotation.y = Math.sin(pet.phase * (sleeping ? 0.5 : 1.8)) * (sleeping ? 0.06 : pet.action === 'happy' || pet.action === 'socialPetting' ? 0.72 : 0.48);
+    pet.head.rotation.x = sleeping ? 0.22 : pet.action === 'sniff' ? 0.4 : Math.sin(pet.phase * 0.5) * 0.035;
+    if (pet.action === 'socialPetting' || pet.action === 'guestCuddle' || pet.action === 'happy') pet.head.rotation.x = -0.12 + Math.sin(pet.phase * 3) * 0.09;
+    pet.body.rotation.z = pet.sleepPose * 1.28;
+    pet.body.position.y = Math.sin(pet.phase * 0.65) * 0.012 * pet.sleepPose - pet.sleepPose * 0.02;
+    if (sleeping) pet.head.rotation.z = 0.18 * pet.sleepPose;
+    else pet.head.rotation.z *= Math.exp(-dt * 5);
+    pet.root.position.y = 0.02 + pet.sleepPose * 0.2 + pet.cuddleLift + (pet.action === 'hop' ? trickArc * 0.34 : pet.action === 'trick' ? trickArc * 0.25 : 0);
   } else {
-    const sleeping = pet.action === 'sleep';
     pet.body.scale.y += ((sleeping ? 0.78 : 1) - pet.body.scale.y) * Math.min(1, dt * 6);
-    pet.body.position.y = sleeping ? -0.05 : 0;
+    pet.body.position.y = -pet.sleepPose * 0.07;
     pet.legs.forEach((leg, i) => { leg.rotation.x = Math.sin(pet.phase + i * Math.PI) * 0.35 * walk; });
     pet.body.rotation.x = pet.species === 'cat' && pet.action === 'groom' ? 0.24 + Math.sin(pet.phase * 2) * 0.04 : 0;
-    pet.body.rotation.z = pet.species === 'cat' && pet.action === 'trick' ? Math.sin(Math.PI * trickProgress) * Math.PI : 0;
-    if (pet.tail) pet.tail.rotation.y = Math.sin(pet.phase * 1.1) * (pet.species === 'cat' ? 0.42 : 0.28);
-    const flapSpeed = pet.action === 'trick' || pet.action === 'flutter' ? 7 : 3;
-    pet.wings.forEach((wing, i) => { wing.rotation.z = Math.sin(pet.phase * (pet.species === 'parrot' ? flapSpeed : 1.5) + i * Math.PI) * (pet.species === 'parrot' ? (pet.action === 'trick' || pet.action === 'flutter' ? 0.78 : 0.48) : 0.22); });
-    if (pet.hover) pet.root.position.y = 0.32 + Math.sin(pet.phase * 0.45) * 0.07 + trickArc * 0.28;
-    else if (pet.species === 'parrot') {
-      const takeoff = pet.takeoffTime > 0 ? Math.sin((pet.takeoffTime / 0.52) * Math.PI) * 0.16 : 0;
-      pet.root.position.y = 0.94 + Math.sin(pet.phase * 0.65) * 0.09 + trickArc * 0.55 + takeoff;
+    if (pet.head && (pet.action === 'socialPetting' || pet.action === 'guestCuddle' || pet.action === 'happy')) pet.head.rotation.x = -0.1 + Math.sin(pet.phase * 3) * 0.07;
+    pet.body.rotation.z = pet.species === 'cat' && pet.action === 'trick' ? trickArc * Math.PI : pet.sleepPose * 0.1;
+    if (pet.tail) pet.tail.rotation.y = Math.sin(pet.phase * (sleeping ? 0.45 : 1.2)) * (pet.species === 'cat' ? 0.42 : 0.3);
+    pet.wings.forEach((wing, i) => { wing.rotation.z = Math.sin(pet.phase * (pet.action === 'flutter' || pet.action === 'trick' ? 7 : 2) + i * Math.PI) * (pet.species === 'parrot' ? sleeping ? 0.015 : pet.action === 'flutter' || pet.action === 'trick' ? 0.8 : 0.42 : 0.2); });
+    if (pet.hover) pet.root.position.y = 0.32 + pet.cuddleLift + Math.sin(pet.phase * 0.45) * 0.07 + trickArc * 0.28;
+    else if (pet.species === 'parrot') pet.root.position.y = (pet.action === 'flightFollow' ? pet.flightTargetY : 0.94) + pet.cuddleLift + Math.sin(pet.phase * 0.65) * 0.08 + (pet.action === 'flutter' ? Math.abs(Math.sin(pet.phase * 2)) * 0.12 : pet.action === 'takeoff' ? Math.sin((1 - pet.actionTime / 0.55) * Math.PI) * 0.28 : 0) + trickArc * 0.42;
+    else pet.root.position.y = 0.02 + pet.cuddleLift + (pet.action === 'hop' ? trickArc * 0.15 : pet.species === 'fox' && pet.action === 'trick' ? trickArc * 0.4 : 0);
+  }
+  pet.root.scale.setScalar(Math.min(1, ((pet.appearTime = Math.min(0.18, (pet.appearTime || 0) + dt)) / 0.18)) * (pet.species === 'parrot' ? 1.3 : 1));
+  if (pet.species === 'parrot' && pet.shoulderState === 'perched') {
+    const shoulder = parrotShoulderPoint(rush.pl);
+    if (shoulder) {
+      pet.x = shoulder.x; pet.z = shoulder.z;
+      pet.root.position.set(pet.x, 1.02 + Math.sin(pet.phase * 1.3) * 0.018, pet.z);
+      pet.wings.forEach((wing, i) => { wing.rotation.z += (Math.sin(pet.phase * 0.8 + i * Math.PI) * 0.045 - wing.rotation.z) * Math.min(1, dt * 7); });
+      pet.body.rotation.z = Math.sin(pet.phase * 1.1) * 0.018;
     }
-    else pet.root.position.y = 0.02 + (pet.action === 'hop' ? Math.abs(Math.sin(pet.phase * 1.4)) * 0.13 : pet.species === 'fox' && pet.action === 'trick' ? trickArc * 0.42 : 0);
-    if (pet.species === 'fox' && pet.action === 'trick') {
-      const fx = Math.sin(pet.yaw), fz = Math.cos(pet.yaw);
-      pet.root.position.x += fx * trickArc * 0.38; pet.root.position.z += fz * trickArc * 0.38;
-    }
+  } else if (pet.species === 'parrot' && pet.shoulderState === 'landing' && pet.shoulderFrom && pet.shoulderTo) {
+    const t = THREE.MathUtils.clamp(1 - pet.actionTime / 0.55, 0, 1);
+    const ease = t * t * (3 - 2 * t);
+    pet.x = THREE.MathUtils.lerp(pet.shoulderFrom.x, pet.shoulderTo.x, ease);
+    pet.z = THREE.MathUtils.lerp(pet.shoulderFrom.z, pet.shoulderTo.z, ease);
+    pet.root.position.set(pet.x, THREE.MathUtils.lerp(pet.shoulderFrom.y, 1.02, ease) + Math.sin(t * Math.PI) * 0.18, pet.z);
   }
-  const appear = Math.min(1, owner.popIn / 0.15);
-  pet.root.scale.setScalar(Math.max(0.001, appear * 1.3));
-}
-
-export function companionEnterCar(fig, car) {
-  const pet = fig && fig.companionRig;
-  if (!pet) return null;
-  fig.companionRig = null;
-  pet.owner = null;
-  pet.car = car;
-  pet.goal = null;
-  if (pet.species === 'parrot') {
-    pet.mode = 'carFollow';
-    return pet;
-  }
-  const dx = pet.x - car.x, dz = pet.z - car.z, distance = Math.hypot(dx, dz);
-  if (distance > 1.8) { pet.x = car.x + dx / distance * 1.4; pet.z = car.z + dz / distance * 1.4; }
-  const seat = seatPos(car);
-  pet.mode = 'boarding';
-  pet.boarding = {
-    time: 0, duration: 0.55,
-    fromX: pet.x, fromZ: pet.z, fromY: pet.root.position.y,
-    toX: seat.x, toZ: seat.z, toY: CAR_SEAT.y + (pet.hover ? 0.2 : 0), yaw: car.yaw + 0.5,
-  };
-  return pet;
-}
-
-export function companionExitCar(fig, pet) {
-  if (!fig || !pet) return;
-  fig.companionRig = pet;
-  pet.owner = fig;
-  pet.car = null;
-  pet.goal = null;
-  pet.action = 'follow';
-  pet.actionTime = 0;
-  pet.decisionTime = 4 + Math.random() * 4;
-  if (pet.species === 'parrot') {
-    pet.mode = 'follow';
-    pet.stillTime = 0;
-    pet.root.scale.setScalar(1.3);
-    return;
-  }
-  pet.mode = 'exiting';
-  pet.boarding = {
-    time: 0, duration: 0.38,
-    fromX: pet.x, fromZ: pet.z, fromY: CAR_SEAT.y,
-    toX: fig.root.position.x + 0.55, toZ: fig.root.position.z - 0.35, toY: 0.02, yaw: fig.root.rotation.y,
-  };
 }
 
 // Pushes a point (a walker) out of everything solid: props, closed bays, parked and moving cars.
@@ -839,6 +1012,22 @@ function clearWalkerStep(f, x, z) {
   return true;
 }
 
+function clearWalkerStepIgnoringCar(f, x, z, skipCar) {
+  const minZ = f.buildingRoute ? BUILDING_MIN_Z : BOUNDS.minZ;
+  if (x < BOUNDS.minX + f.r || x > BOUNDS.maxX - f.r || z < minZ || z > BOUNDS.maxZ - f.r) return false;
+  if (f.noCollide) return true;
+  if (!(f.buildingRoute && z < WALK_Z + 0.55)) {
+    const probe = { x, z };
+    pushFromObstacles(probe, f.r, skipCar);
+    if (Math.hypot(probe.x - x, probe.z - z) > 0.025) return false;
+  }
+  for (const o of otherPeople(f)) {
+    if (o.fig?.role !== 'valet' && o.fig?.role !== 'rival') continue;
+    if (Math.hypot(x - o.x, z - o.z) < f.r + o.r + 0.04) return false;
+  }
+  return true;
+}
+
 // A walker goes in through the lobby door: removed once it is behind the facade (never shrunk or faded in plain view).
 export const enterBuilding = (f) => removeFigure(f);
 
@@ -874,10 +1063,16 @@ export function updateFigures(dt) {
   }
   for (const f of [...figures]) {
     f.t += dt;
+    const socialising = (f.interactionTime || 0) > 0;
+    if (socialising) {
+      f.interactionTime = Math.max(0, f.interactionTime - dt);
+      f.anim = f.interactionAnimation || 'pet';
+      if (f.interactionTime === 0) { f.anim = f.after; f.interactionPet = null; f.interactionAnimation = null; }
+    }
     if (f.delay > 0) {
       f.delay -= dt;
       if (f.delay <= 0 && f.path) f.anim = f.moveAnim;
-    } else if (f.path) {
+    } else if (f.path && !socialising) {
       const p = f.path[0];
       const dx = p[0] - f.root.position.x, dz = p[1] - f.root.position.z, d = Math.hypot(dx, dz);
       if (d <= 1e-4) f.path.shift();
