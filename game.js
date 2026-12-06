@@ -1,13 +1,13 @@
 // Entry point: boot sequence, the main update / render loop and quality scaling. The game logic lives in the other modules.
 import * as THREE from 'three';
-import { preload, seedCars } from './cars.js';
+import { preload, seedCars, syncCarShadows } from './cars.js';
 import { parkCar, start, updateClassic, updateHUD } from './classic.js';
-import { HANDOFF, LEVELS, reduceMotion } from './config.js';
-import { addFx, audio, camera, canvas, clock, markAllSlots, parkRadius, renderer, scene, toast, worldToScreen } from './core.js';
+import { LEVELS, reduceMotion } from './config.js';
+import { addFx, audio, camera, canvas, clock, markAllSlots, renderer, scene, toast, worldToScreen } from './core.js';
 import { animateCars, updateFx } from './fx.js';
 import { addControls, renderSoundButton, updateMobileControls } from './input.js';
 import { addPauseUI, applyCosmetics, setTitleButtons, setTitleLoadError, showLevelSelect, showSceneLab, showTitle, updateBestLine } from './menus.js';
-import { updateFigures } from './people.js';
+import { syncFigureShadows, updateFigures } from './people.js';
 import * as platform from './platform.js';
 import { load as loadSave, loadFromPlatform, save } from './progress.js';
 import { offerShiftIntro, updateRushRings } from './shifts-world.js';
@@ -51,6 +51,11 @@ if (!platformExpected) {
 const mobileControlsEl = document.getElementById('mobileControls');
 const CAM_ELEVATION_SIN = 25 / Math.hypot(25, 20.7);   // how much screen height one unit of lot depth takes (camera ~50° up)
 let liftPx = 0;
+// Keep camera easing from snapping forward after a slow frame, and give car hand-offs
+// enough time to read as one continuous move on touch devices.
+const CAMERA_EASE_MAX_DT = 1 / 30;
+const CAMERA_LIFT_EASE = 2.1;
+const CAMERA_FOLLOW_EASE = 2.0;
 
 function controlRects() {
   if (!mobileControlsEl || mobileControlsEl.dataset.state === 'hidden' || !mobileControlsEl.offsetWidth) return [];
@@ -65,14 +70,13 @@ function liftTargets() {
   const car = G.activeCar;
   if (car) {
     pts.push([car.x, car.z, 1.5]);
-    if (car.delivering) pts.push([HANDOFF.x, HANDOFF.z, parkRadius()]);
-    else if (car.slot && !car.parked) pts.push([car.slot.x, car.slot.z, parkRadius()]);
   } else if (G.mode === 'rush' && rush.pl && rush.pl.mode === 'foot') pts.push([rush.pl.x, rush.pl.z, 0.8]);
   return pts;
 }
 
 // Returns how far (in lot units) to pan the camera towards the front of the lot this frame.
 function updateLift(dt) {
+  const cameraDt = Math.min(Math.max(dt, 0), CAMERA_EASE_MAX_DT);
   const H = canvas.clientHeight || innerHeight;
   const pxPerUnit = H / ((camera.top - camera.bottom) / camera.zoom);
   let target = 0;
@@ -89,7 +93,7 @@ function updateLift(dt) {
     }
     target = Math.min(Math.max(0, target), H * 0.24);            // never pan more than about a quarter of the screen
   }
-  liftPx += (target - liftPx) * (1 - Math.exp(-dt * 4));         // smooth, no jolts
+  liftPx += (target - liftPx) * (1 - Math.exp(-cameraDt * CAMERA_LIFT_EASE));
   if (target === 0 && liftPx < 0.5) liftPx = 0;
   return liftPx / pxPerUnit / CAM_ELEVATION_SIN;
 }
@@ -120,7 +124,8 @@ function update(dt) {
     } else if (G.running && G.activeCar) target = G.activeCar;
     const targetX = target ? target.x : 0;
     const targetZ = target ? target.z : -1.7;
-    const blend = 1 - Math.exp(-dt * 5);
+    const cameraDt = Math.min(Math.max(dt, 0), CAMERA_EASE_MAX_DT);
+    const blend = 1 - Math.exp(-cameraDt * CAMERA_FOLLOW_EASE);
     cameraFocus.x += (targetX - cameraFocus.x) * blend;
     cameraFocus.z += (targetZ - cameraFocus.z) * blend;
   } else {
@@ -166,10 +171,13 @@ function update(dt) {
 }
 
 /* ---------- quality: weak devices (and slow frame rates) get a lighter renderer ---------- */
+const tabletTouch = touchCapable && Math.min(innerWidth, innerHeight) >= 700;
 const lowEnd = (navigator.deviceMemory && navigator.deviceMemory <= 4)
-  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
+  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4)
+  || tabletTouch;
 
-let quality = 'high';
+let quality = '';
+let shadowFrame = 0;
 
 let fpsFrames = 0, fpsTime = 0, slowRuns = 0;
 const fpsMeter = location.search.includes('debug') ? document.createElement('div') : null;
@@ -180,12 +188,55 @@ if (fpsMeter) {
   document.body.append(fpsMeter);
 }
 
+// Opt-in attribution wraps actual WebGL render submissions, including material groups
+// and shadow-map passes; it is off in normal builds to avoid profiling overhead.
+const drawAuditEnabled = location.search.toLowerCase().includes('debugdraws')
+  || location.search.toLowerCase().includes('drawcalls');
+let drawAuditFrame = Object.create(null);
+let latestDrawAudit = Object.create(null);
+let drawAuditMax = 0;
+let drawAuditEl = null;
+if (drawAuditEnabled) {
+  drawAuditEl = document.createElement('div');
+  drawAuditEl.id = 'drawCallAudit';
+  drawAuditEl.style.cssText = 'position:fixed;left:8px;bottom:30px;z-index:90;max-width:min(520px,96vw);margin:0;padding:7px 9px;border:1px solid #536b7b;border-radius:7px;background:#07131ddd;color:#d9edf5;font:10px/1.35 ui-monospace,monospace;pointer-events:none;white-space:pre-wrap';
+  drawAuditEl.textContent = 'Draw call audit warming up…';
+  document.body.append(drawAuditEl);
+  const originalRenderBufferDirect = renderer.renderBufferDirect;
+  renderer.renderBufferDirect = function (renderCamera, renderScene, geometry, material, object, group) {
+    const before = renderer.info.render.calls;
+    const result = originalRenderBufferDirect.apply(this, arguments);
+    const calls = renderer.info.render.calls - before;
+    if (calls > 0) {
+      let category = 'other';
+      for (let node = object; node; node = node.parent) {
+        if (node.userData?.drawCategory) { category = node.userData.drawCategory; break; }
+        if (node.userData?.gameCar) { category = 'cars'; break; }
+      }
+      const key = `${renderScene === null ? 'shadow' : 'main'}/${category}`;
+      drawAuditFrame[key] = (drawAuditFrame[key] || 0) + calls;
+    }
+    return result;
+  };
+}
+
 function setQuality(q) {
   if (q === quality) return;
   quality = q;
-  const low = q !== 'high';
-  const size = q === 'ultra' ? 256 : low ? 512 : 2048;
-  renderer.shadowMap.enabled = !low;
+  // Keep mobile shadows and scene lighting, but use a smaller map; this saves GPU work without
+  // dropping the image resolution or making the low preset look washed out.
+  const size = q === 'ultra' ? 256 : touchCapable ? (q === 'low' ? 512 : 1024) : (q === 'low' ? 1024 : 2048);
+  renderer.shadowMap.enabled = q !== 'ultra';
+  renderer.shadowMap.autoUpdate = !touchCapable;
+  renderer.shadowMap.needsUpdate = true;
+  shadowFrame = 0;
+  // Low mode preserves local lighting. Only the emergency ultra preset removes these lights.
+  scene.traverse((object) => {
+    if (object.isPointLight) object.visible = q !== 'ultra';
+  });
+  if (q === 'ultra') scene.fog = null;
+  else if (scene.fog === null) scene.fog = new THREE.FogExp2('#11293a', 0.011);
+  renderer.toneMapping = q === 'ultra' ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
   moonLight.shadow.mapSize.set(size, size);
   if (moonLight.shadow.map) { moonLight.shadow.map.dispose(); moonLight.shadow.map = null; }
   resize();
@@ -203,9 +254,11 @@ function resize() {
   const W = canvas.clientWidth || innerWidth, H = canvas.clientHeight || innerHeight, aspect = W / H;
   const portrait = aspect < 0.9 && (G.mode === 'rush' || Boolean(G.activeCar));
   cameraUsesPortraitFollow = portrait;
-  // Render fewer pixels on constrained phones; pixel cost grows approximately
-  // with the square of this value. Low/ultra modes prioritize frame time.
-  const pixelRatioCap = quality === 'ultra' ? 0.9 : quality === 'low' ? (touchCapable ? 1.2 : 1.4) : 2;
+  // Low mode keeps the same mobile pixel density as high so text and edges stay crisp;
+  // it saves work through lighter shadow updates instead of shrinking the whole image.
+  const pixelRatioCap = quality === 'ultra' ? (touchCapable ? 0.65 : 0.8)
+    : quality === 'low' ? (touchCapable ? 1.5 : 1.2)
+      : (touchCapable ? 1.5 : 2);
   const pixelRatio = Math.min(window.devicePixelRatio || 1, pixelRatioCap);
   if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
   renderer.setSize(W, H, false);
@@ -254,7 +307,7 @@ function render() {
     meterTime += raw;
     if (meterTime >= 0.5) {
       const fps = Math.round(meterFrames / meterTime);
-      fpsMeter.textContent = `FPS ${fps} · ${quality.toUpperCase()}`;
+      fpsMeter.textContent = `FPS ${fps} · ${quality.toUpperCase()} · ${renderer.info.render.calls} draws`;
       fpsMeter.style.color = fps < 30 ? '#ff8e85' : fps < 50 ? '#ffd16e' : '#8ce7b2';
       meterFrames = 0;
       meterTime = 0;
@@ -267,9 +320,9 @@ function render() {
   if (G.running && !G.paused && quality !== 'ultra' && raw < 0.5) {
     fpsFrames++;
     fpsTime += raw;
-    if (fpsTime >= 2) {
+    if (fpsTime >= 1.5) {
       const measuredFps = fpsFrames / fpsTime;
-      const struggling = quality === 'high' ? measuredFps < 58 : measuredFps < 50;
+      const struggling = quality === 'high' ? measuredFps < 55 : measuredFps < 40;
       slowRuns = struggling ? slowRuns + 1 : 0;
       fpsFrames = 0;
       fpsTime = 0;
@@ -283,7 +336,25 @@ function render() {
   requestAnimationFrame(render);
   let ok = true;
   try { update(dt); } catch (err) { ok = false; reportFrameError(err, 'update'); }
+  if (touchCapable && renderer.shadowMap.enabled) {
+    const stride = quality === 'low' ? 3 : 2;
+    renderer.shadowMap.needsUpdate = (++shadowFrame % stride) === 0;
+  }
+  syncCarShadows();
+  syncFigureShadows();
+  if (drawAuditEnabled) drawAuditFrame = Object.create(null);
   try { renderer.render(scene, camera); } catch (err) { ok = false; reportFrameError(err, 'render'); }
+  if (drawAuditEnabled && drawAuditEl) {
+    latestDrawAudit = { total: renderer.info.render.calls, ...drawAuditFrame };
+    drawAuditMax = Math.max(drawAuditMax, renderer.info.render.calls);
+    window.__valetDrawAudit = latestDrawAudit;
+    window.__valetDrawAuditMax = drawAuditMax;
+    drawAuditEl.textContent = [`TOTAL              ${String(renderer.info.render.calls).padStart(3)}   MAX ${String(drawAuditMax).padStart(3)}`,
+      ...Object.entries(drawAuditFrame)
+      .sort((a, b) => b[1] - a[1])
+      .map(([category, calls]) => `${category.padEnd(18)} ${String(calls).padStart(3)}`)
+    ].join('\n');
+  }
   if (ok) frameErrors = 0;
 }
 
@@ -330,6 +401,11 @@ renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefau
 const moonLight = initLights(scene);
 
 G.colliders = buildWorld(scene, slots);
+for (const object of scene.children) {
+  if (!object.userData.drawCategory && (object.isMesh || object.isSprite || object.isInstancedMesh || object.isGroup)) {
+    object.userData.drawCategory = 'world';
+  }
+}
 
 applyCosmetics();
 
@@ -339,7 +415,7 @@ addPauseUI();
 
 addFx();
 
-if (lowEnd) setQuality('low');
+setQuality(lowEnd ? 'low' : 'high');
 
 resize();
 

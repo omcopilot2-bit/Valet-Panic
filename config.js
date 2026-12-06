@@ -1,7 +1,8 @@
 // Tunable constants and static data shared by the game modules.
 
 export const MAX_LIVES = 3;
-export const PLAYER_RUN_SPEED = 4.8;
+export const PLAYER_RUN_SPEED = 5.2;
+export const RIVAL_RUN_SPEED = 4.8;
 export const VIP_WINDOW = 16;          // seconds to park a VIP for double score
 export const TAG_TIME = 2;             // seconds a tag stays readable after parking
 export const PEEK_TIME = 2.5;          // seconds a peeked tag stays readable
@@ -80,12 +81,17 @@ export const reduceMotion = typeof matchMedia === 'function' && matchMedia('(pre
 export const DOOR = { x: 10.5, z: -9.08 };                                         // lobby door: z is the front plane of the door. venues.js moves it to each venue's real door
 export const BUILDING_MIN_Z = -12.2;                                              // how far behind the lot edge a guest may walk to reach any venue's door (the deepest door is ~-10.8)
 export const WALK_Z = -6.85;                                                       // the sidewalk strip between the top bay row and the building
-export const GUEST_PATH = [[11.4, -7.7], [11.4, -1.7], [12.2, 0.4], [12.2, 6.2], [12.6, 6.9]]; // door -> pick-up curb
 // Walking in: along the left column, then along the sidewalk to the door, and through it (the figure is removed once it is inside).
 const toDoor = () => [[DOOR.x, WALK_Z], [DOOR.x, DOOR.z + 0.5], [DOOR.x, DOOR.z - 0.45]];
 export const arrivalPath = () => [[-11.4, 6.3], [-11.4, WALK_Z], ...toDoor()];     // arriving guest -> lobby door (Classic)
-export const dropPath = () => [[-11.4, 3.2], [-11.4, WALK_Z], ...toDoor()];        // dropped-off guest -> lobby door
-export const exitPath = () => [[DOOR.x, DOOR.z + 0.6], ...GUEST_PATH];             // lobby door -> pick-up curb
+export const dropPath = () => DROPOFF.x < -12
+  ? [[DROPOFF.x, DROPOFF.z + 2.8], [-10.5, DROPOFF.z + 2.8], [-10.5, -2.5], [-11.8, -2.5], [-11.8, WALK_Z], ...toDoor()]
+  : [[-11.4, 3.2], [-11.4, WALK_Z], ...toDoor()];                                  // dropped-off guest -> lobby door
+export const exitPath = () => {
+  const waitZ = HANDOFF.z - 4.2; // outside even the widest upgraded pick-up ring
+  const waitX = HANDOFF.x > 12 ? HANDOFF.x : HANDOFF.x + 2.7;
+  return [[DOOR.x, DOOR.z + 0.6], [11.4, WALK_Z], [11.4, waitZ], [waitX, waitZ]];
+}; // guests wait beyond the ring on the outer approach, clear of parked bays
 export const HANDOFF = { x: 10.4, z: 5.4 };                                        // pick-up ring (Rush Hour)
 export const DROPOFF = { x: -10.4, z: 5.9 };                                       // drop-off ring (Rush Hour)
 export const HANDOFF_YAW = Math.PI / 2;
@@ -145,20 +151,16 @@ export const LEVELS = [
   { id: 7, name: 'Tight Squeeze', tagline: 'Tiny rings demand careful parking across all eight bays.', secs: 240, guests: 11, stars: [210, 310, 420], diff: 7, calls: 2, callsFrom: 8,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 0.72, speedScale: 0.8, cones: [], cart: null, vipRate: 0.15, quirks: ['brakes', 'wide'], gap: 0.3 },
   { id: 8, name: 'VIP Gala', tagline: 'Half the guests are VIPs: park them fast for double score.', secs: 305, guests: 15, stars: [280, 420, 560], diff: 8, calls: 2, callsFrom: 8,
-    bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 1, speedScale: 1, cones: [], cart: null, vipRate: 0.5, quirks: ['leaky', 'horn'], gap: 0.3 },
+    bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 1, speedScale: 1, cones: [], cart: null, vipRate: 0.5, quirks: ['leaky'], gap: 0.3 },
   { id: 9, name: 'Valet Storm', tagline: '60-degree stalls and slick lanes.', secs: 340, guests: 17, stars: [320, 470, 630], diff: 9, calls: 3, callsFrom: 6,
-    bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 0.6, ringScale: 1, speedScale: 1, cones: [[-5, 5.0], [1, 6.6]], cart: null, vipRate: 0.2, quirks: ['brakes', 'wide', 'leaky', 'horn'], gap: 0.3 },
+    bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 0.6, ringScale: 1, speedScale: 1, cones: [[-5, 5.0], [1, 6.6]], cart: null, vipRate: 0.2, quirks: ['brakes', 'wide', 'leaky'], gap: 0.3 },
   { id: 10, name: 'Midnight Finale', tagline: 'Reverse park around the rooftop garden beneath the midnight skyline.', secs: 370, guests: 19, stars: [350, 520, 700], diff: 10, calls: 3, callsFrom: 6,
-    bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'reverse', grip: 1, ringScale: 0.9, speedScale: 0.9, cones: [], cart: null, vipRate: 0.35, quirks: ['brakes', 'wide', 'leaky', 'horn'], gap: 0.25 },
+    bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'reverse', grip: 1, ringScale: 0.9, speedScale: 0.9, cones: [], cart: null, vipRate: 0.35, quirks: ['brakes', 'wide', 'leaky'], gap: 0.25 },
 ];
 
-// Rival duel: beat the rival for one star. Higher stars use a gentle difficulty curve;
-// the difficulty-1 baseline is a 3-car lead for two stars and 6 for three stars.
-export function duelGoals(lv) {
-  const difficulty = Math.max(1, Math.min(10, Math.round(lv.diff || 1)));
-  const two = 3 + Math.floor((difficulty - 1) / 5);
-  const three = 6 + Math.floor((difficulty - 1) / 3);
-  return [1, two, Math.max(two + 1, three)];
+// Rival duel: the same fair, predictable star targets apply to every level.
+export function duelGoals() {
+  return [1, 3, 5];
 }
 export const duelStars = (lv, margin) => duelGoals(lv).filter((g) => margin >= g).length;
 
@@ -193,12 +195,11 @@ export const COLOR_NAMES = PAINTS.map((p) => p.name);
 export const PAINT_LEVEL = PAINTS.map((p) => p.level || 1);
 
 // Quirks are introduced one per shift, in this order.
-export const QUIRK_ORDER = ['brakes', 'wide', 'leaky', 'horn'];
+export const QUIRK_ORDER = ['brakes', 'wide', 'leaky'];
 export const QUIRKS = {
   brakes: { icon: '🛞', name: 'Bad Brakes', tip: 'It barely slows down. Lift off early.' },
   wide: { icon: '⭕', name: 'Wide Turn', tip: 'Huge turning circle. Swing wide.' },
   leaky: { icon: '💧', name: 'Leaky Roof', tip: 'This guest will not wait long.' },
-  horn: { icon: '📯', name: 'Loud Horn', tip: 'It honks and jolts your steering.' },
 };
 
 // Perks offered between Classic shifts (pick 1 of 3). Levels stack up to `max`.

@@ -1,5 +1,6 @@
 // Static scene: lighting, forecourt, hotel, bays, props, and the circle colliders for props.
 import * as THREE from 'three';
+import { mergeGeometries } from './assets/utils/BufferGeometryUtils.js';
 
 export { SLOT_POSITIONS } from './config.js';   // plain data lives in config.js so tests can load it without a DOM
 
@@ -108,6 +109,77 @@ const materials = {
   bayLine: mat(0xc6cec0, 0.65, 0, { emissive: 0x444d42, emissiveIntensity: 0.15 }),   // bay outlines only (unlockable themes)
 };
 
+let bayOutlineBatch = null;
+let bayDecalBatch = null;
+let bayDecalAtlas = null;
+let worldScene = null;
+
+function makeBayNumberAtlas(count) {
+  const canvas = document.createElement('canvas');
+  const cell = 256, columns = 4, rows = Math.ceil(count / columns);
+  canvas.width = columns * cell;
+  canvas.height = rows * cell;
+  const ctx = canvas.getContext('2d');
+  for (let i = 0; i < count; i++) {
+    const col = i % columns, row = Math.floor(i / columns), x = col * cell, y = (rows - 1 - row) * cell;
+    ctx.fillStyle = '#17221e'; ctx.fillRect(x, y, cell, cell);
+    ctx.fillStyle = '#c9b47d'; ctx.font = '156px Georgia, serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1).padStart(2, '0'), x + cell / 2, y + cell / 2);
+  }
+  bayDecalAtlas = new THREE.CanvasTexture(canvas);
+  bayDecalAtlas.colorSpace = THREE.SRGBColorSpace;
+  bayDecalAtlas.anisotropy = 4;
+}
+
+// Rebuild after a level changes bay transforms. Eight outlines become one
+// instanced draw, and eight number decals become one atlas-backed draw.
+export function syncBayVisuals(slots) {
+  if (!slots.length) return;
+  if (!bayOutlineBatch) {
+    const template = slots.find((slot) => slot.outline)?.outline;
+    if (template) {
+      bayOutlineBatch = new THREE.InstancedMesh(template.geometry, materials.bayLine, slots.length);
+      bayOutlineBatch.name = 'bay-outline-batch';
+      bayOutlineBatch.userData.drawCategory = 'world';
+      bayOutlineBatch.castShadow = false;
+      bayOutlineBatch.receiveShadow = true;
+      bayOutlineBatch.frustumCulled = false;
+      bayOutlineBatch.raycast = () => {};
+      worldScene.add(bayOutlineBatch);
+      slots.forEach((slot) => { if (slot.outline) slot.outline.visible = false; });
+    }
+  }
+  if (!bayDecalAtlas) makeBayNumberAtlas(slots.length);
+  const geometries = [];
+  const columns = 4, rows = Math.ceil(slots.length / columns);
+  for (let index = 0; index < slots.length; index++) {
+    const slot = slots[index];
+    slot.group.updateMatrixWorld(true);
+    if (bayOutlineBatch) bayOutlineBatch.setMatrixAt(index, slot.group.matrixWorld);
+    if (!slot.decal) continue;
+    slot.decal.updateMatrix();
+    const geometry = slot.decal.geometry.clone();
+    geometry.applyMatrix4(slot.decal.matrix);
+    geometry.applyMatrix4(slot.group.matrixWorld);
+    const uv = geometry.getAttribute('uv'), col = index % columns, row = Math.floor(index / columns);
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (col + uv.getX(i)) / columns, (row + uv.getY(i)) / rows);
+    geometries.push(geometry);
+    slot.decal.visible = false;
+  }
+  if (bayOutlineBatch) bayOutlineBatch.instanceMatrix.needsUpdate = true;
+  const merged = mergeGeometries(geometries, false);
+  geometries.forEach((geometry) => geometry.dispose());
+  if (!merged) return;
+  if (bayDecalBatch) { worldScene.remove(bayDecalBatch); bayDecalBatch.geometry.dispose(); }
+  bayDecalBatch = new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ map: bayDecalAtlas, toneMapped: false }));
+  bayDecalBatch.name = 'bay-number-atlas-batch';
+  bayDecalBatch.userData.drawCategory = 'world';
+  bayDecalBatch.castShadow = false;
+  bayDecalBatch.raycast = () => {};
+  worldScene.add(bayDecalBatch);
+}
+
 // Recolours every bay outline: { color, emissive, glow }.
 export function setBayTheme(t) {
   materials.bayLine.color.setHex(t.color);
@@ -162,15 +234,24 @@ function makePlanter(scene, x, z, size = 1) {
   box(group, 0, 0.18, 0, size, 0.36, size, materials.concrete);
   box(group, 0, 0.37, 0, size * 0.9, 0.08, size * 0.9, materials.trim, false);
   box(group, 0, 0.43, 0, size * 0.78, 0.08, size * 0.78, mat(0x171e17, 0.95), false);
+  const bushes = new THREE.InstancedMesh(
+    new THREE.IcosahedronGeometry(0.3, 1), materials.green, 7,
+  );
+  bushes.name = 'planter-bush-instances';
+  bushes.castShadow = true;
+  const transform = new THREE.Object3D();
   for (let i = 0; i < 7; i++) {
     const a = i * 2.4;
     const r = 0.1 + (i % 3) * 0.09;
-    const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.3 + (i % 2) * 0.08, 1), materials.green);
-    bush.position.set(Math.cos(a) * r, 0.7 + (i % 3) * 0.07, Math.sin(a) * r);
-    bush.scale.set(1, 0.8, 1);
-    bush.castShadow = true;
-    group.add(bush);
+    transform.position.set(Math.cos(a) * r, 0.7 + (i % 3) * 0.07, Math.sin(a) * r);
+    transform.scale.setScalar(1 + (i % 2) * 0.2666667);
+    transform.scale.y *= 0.8;
+    transform.updateMatrix();
+    bushes.setMatrixAt(i, transform.matrix);
   }
+  bushes.instanceMatrix.needsUpdate = true;
+  bushes.computeBoundingSphere();
+  group.add(bushes);
 }
 
 function makeLamp(scene, x, z, height = 5, withLight = true) {
@@ -248,25 +329,35 @@ function makeBuilding(scene) {
 
 function makeBay(scene, slot) {
   const g = new THREE.Group();
+  g.userData.drawCategory = 'world';
+  g.userData.staticBatchExclude = true; // its halo visibility changes during play
   g.position.set(slot.x, 0, slot.z);
   scene.add(g);
   const line = materials.bayLine;
   const len = 4.55, w = 3.5, th = 0.075;
-  box(g, -w / 2, 0.035, 0, th, 0.04, len, line, false);
-  box(g, w / 2, 0.035, 0, th, 0.04, len, line, false);
-  box(g, 0, 0.035, -len / 2, w, 0.04, th, line, false);
+  const sides = new THREE.BoxGeometry(th, 0.04, len);
+  sides.translate(-w / 2, 0.035, 0);
+  const otherSide = new THREE.BoxGeometry(th, 0.04, len);
+  otherSide.translate(w / 2, 0.035, 0);
+  const back = new THREE.BoxGeometry(w, 0.04, th);
+  back.translate(0, 0.035, -len / 2);
+  const outlineGeometry = mergeGeometries([sides, otherSide, back], false);
+  sides.dispose(); otherSide.dispose(); back.dispose();
+  const outline = new THREE.Mesh(outlineGeometry, line);
+  outline.castShadow = false;
+  outline.receiveShadow = true;
+  outline.raycast = () => {};
+  g.add(outline);
+  slot.outline = outline;
 
-  const numberTex = addTextTexture(
-    [{ text: String(slot.id).padStart(2, '0'), size: 156, font: 'Georgia', color: '#c9b47d', y: 133 }],
-    { width: 256, height: 256, bg: '#17221e' },
-  );
   const decal = new THREE.Mesh(
     new THREE.PlaneGeometry(1.05, 1.05),
-    new THREE.MeshBasicMaterial({ map: numberTex, toneMapped: false }),
+    new THREE.MeshBasicMaterial({ toneMapped: false }),
   );
   decal.rotation.x = -Math.PI / 2;
   decal.position.set(0, 0.024, 1.58);
   g.add(decal);
+  slot.decal = decal;
 
   const halo = new THREE.Mesh(
     new THREE.RingGeometry(1.52, 1.7, 64),
@@ -274,6 +365,9 @@ function makeBay(scene, slot) {
   );
   halo.rotation.x = -Math.PI / 2;
   halo.position.y = 0.075;
+  // Transparent zero-opacity meshes still cost a draw. Create them hidden and
+  // let markTarget show only the few bays currently highlighted.
+  halo.visible = false;
   g.add(halo);
   slot.glow = halo;
   slot.group = g;
@@ -282,6 +376,7 @@ function makeBay(scene, slot) {
 /* ---------- world ---------- */
 // Returns an array of {x, z, r} circle colliders for solid props.
 export function buildWorld(scene, slots) {
+  worldScene = scene;
   const colliders = [];
 
   surf.ground = mat(0x0f2431, 0.95);
@@ -317,6 +412,7 @@ export function buildWorld(scene, slots) {
 
   makeBuilding(shell);
   slots.forEach((s) => makeBay(scene, s));
+  syncBayVisuals(slots);
 
   // Only three lamps carry a real light; the rest are emissive + glow sprite.
   for (let x = -14; x <= 14; x += 7) makeLamp(shell, x, -8.5, 4.4, x % 14 === 0);
@@ -348,21 +444,41 @@ export function buildWorld(scene, slots) {
     box(shell, x, 3.05, -7.1, 0.22, 0.12, 0.22, tip, false, false);
   }
 
-  // city silhouettes with lit windows (no per-building lights)
-  const cityMat = mat(0x18231f, 0.75, 0.18);
-  const windowMat = new THREE.MeshStandardMaterial({ color: 0xc5a163, emissive: 0xf4c879, emissiveIntensity: 0.55 });
+  // Bake the distant city into one lightweight texture instead of issuing a draw for
+  // every facade and lit window. It sits behind the play area and never casts shadows.
+  const skyline = document.createElement('canvas');
+  skyline.width = 1024; skyline.height = 256;
+  const skylineCtx = skyline.getContext('2d');
+  skylineCtx.clearRect(0, 0, skyline.width, skyline.height);
   for (let i = 0; i < 24; i++) {
     const x = -28 + i * 2.45;
     const ht = 3 + (Math.sin(i * 8.31) + 1) * 3.8;
     const w = 1.5 + (i % 3) * 0.35;
-    box(shell, x, ht / 2, -20, w, ht, 1.5, cityMat, false);
+    const px = (x + 29) / 58 * skyline.width;
+    const buildingW = w / 58 * skyline.width;
+    const buildingH = ht / 11.5 * skyline.height;
+    const top = skyline.height - buildingH;
+    skylineCtx.fillStyle = '#18231f';
+    skylineCtx.fillRect(px - buildingW / 2, top, buildingW, buildingH);
     for (let fy = 0.8; fy < ht - 0.3; fy += 0.95) {
       for (let fx = -w / 2 + 0.3; fx < w / 2 - 0.18; fx += 0.48) {
         if ((i * 3 + Math.round(fy * 4) + Math.round(fx * 7)) % 3 === 0) continue;
-        box(shell, x + fx, fy, -19.22, 0.16, 0.28, 0.035, windowMat, false, false);
+        const windowX = px + fx / 58 * skyline.width;
+        const windowY = skyline.height - fy / 11.5 * skyline.height;
+        skylineCtx.fillStyle = '#c5a163';
+        skylineCtx.fillRect(windowX - 1.4, windowY - 3.1, 2.8, 6.2);
       }
     }
   }
+  const skylineTexture = new THREE.CanvasTexture(skyline);
+  skylineTexture.colorSpace = THREE.SRGBColorSpace;
+  const skylinePlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(58, 11.5),
+    new THREE.MeshBasicMaterial({ map: skylineTexture, transparent: true, depthWrite: false, toneMapped: false }),
+  );
+  skylinePlane.position.set(0, 5.75, -19.22);
+  skylinePlane.raycast = () => {};
+  shell.add(skylinePlane);
 
   // arrival arrows
   const arrow = mat(0xe6c27c, 0.35, 0.3, { emissive: 0x95713b, emissiveIntensity: 0.7 });
@@ -373,5 +489,87 @@ export function buildWorld(scene, slots) {
     scene.add(a);
   }
 
+  batchStaticMeshes(scene);
+  // No fixed hotel/floor prop needs a real-time shadow-map pass. Cars and
+  // walkers have their own contact-shadow batches, preserving grounded depth.
+  scene.traverse((object) => { if (object.isMesh) object.castShadow = false; });
+
   return colliders;
+}
+
+// Merge compatible fixed lot meshes by material/attributes. Bay groups stay separate
+// because their halos change, while the pavement, paint, shell and set dressing never move.
+function batchStaticMeshes(group) {
+  group.updateMatrixWorld(true);
+  const batches = new Map();
+  group.traverse((object) => {
+    if (!object.isMesh || Array.isArray(object.material)) return;
+    for (let parent = object; parent && parent !== group; parent = parent.parent) {
+      if (parent.userData.staticBatchExclude) return;
+    }
+    const type = object.geometry?.type;
+    if (!['BoxGeometry', 'CylinderGeometry', 'SphereGeometry', 'ConeGeometry', 'PlaneGeometry', 'TorusGeometry', 'RingGeometry', 'CircleGeometry', 'IcosahedronGeometry', 'ShapeGeometry'].includes(type)) return;
+    const sourceMaterial = object.material;
+    const bakeColor = !!sourceMaterial.color && !sourceMaterial.vertexColors && !object.geometry.attributes.color;
+    const materialKey = bakeColor
+      ? [sourceMaterial.type, sourceMaterial.map?.uuid, sourceMaterial.alphaMap?.uuid,
+        sourceMaterial.normalMap?.uuid, sourceMaterial.roughnessMap?.uuid, sourceMaterial.metalnessMap?.uuid,
+        sourceMaterial.emissiveMap?.uuid, sourceMaterial.emissive?.getHexString(), sourceMaterial.emissiveIntensity,
+        sourceMaterial.roughness, sourceMaterial.metalness, sourceMaterial.transparent, sourceMaterial.opacity,
+        sourceMaterial.depthWrite, sourceMaterial.side, sourceMaterial.blending, sourceMaterial.toneMapped].join('|')
+      : sourceMaterial.uuid;
+    // All supported static primitives can share a batch after their standard
+    // attributes are normalized below. Keeping the original attribute signature
+    // here split boxes, cylinders and spheres into redundant material draws.
+    const key = `${materialKey}|${object.castShadow ? 1 : 0}|${object.receiveShadow ? 1 : 0}|${bakeColor ? 1 : 0}`;
+    let batch = batches.get(key);
+    if (!batch) {
+      batch = { material: sourceMaterial, bakeColor, castShadow: object.castShadow, receiveShadow: object.receiveShadow, sources: [], geometries: [] };
+      batches.set(key, batch);
+    }
+    const geometry = object.geometry.clone();
+    geometry.clearGroups();
+    geometry.applyMatrix4(object.matrixWorld);
+    if (!geometry.getAttribute('uv')) {
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count * 2), 2));
+    }
+    if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
+    if (batch.bakeColor) {
+      const color = sourceMaterial.color;
+      const colors = new Float32Array(geometry.attributes.position.count * 3);
+      for (let i = 0; i < geometry.attributes.position.count; i++) {
+        colors[i * 3] = color.r; colors[i * 3 + 1] = color.g; colors[i * 3 + 2] = color.b;
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
+    batch.sources.push(object);
+    batch.geometries.push(geometry);
+  });
+  for (const batch of batches.values()) {
+    if (batch.geometries.length < 2) {
+      batch.geometries.forEach((geometry) => geometry.dispose());
+      continue;
+    }
+    const geometry = mergeGeometries(batch.geometries, false);
+    batch.geometries.forEach((source) => source.dispose());
+    if (!geometry) continue;
+    for (const source of batch.sources) {
+      source.parent.remove(source);
+      source.geometry.dispose();
+    }
+    const material = batch.bakeColor ? batch.material.clone() : batch.material;
+    if (batch.bakeColor) {
+      material.color.set(0xffffff);
+      material.vertexColors = true;
+      material.needsUpdate = true;
+    }
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.userData.drawCategory = 'world';
+    // Static hotel dressing is already framed by contact shadows from cars and
+    // actors. Avoid submitting every fixed prop to the directional shadow map.
+    mesh.castShadow = false;
+    mesh.receiveShadow = batch.receiveShadow;
+    mesh.raycast = () => {};
+    group.add(mesh);
+  }
 }

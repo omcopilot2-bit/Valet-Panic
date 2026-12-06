@@ -2,7 +2,7 @@
 import { disposeCar, makeRandomCar, placeCar, quirkLine, resetLot, seedCars, updateTags } from './cars.js';
 import { COLOR_NAMES, EXIT_LANE_BACK, EXIT_LANE_FRONT, JAR_BONUS, JAR_SIZE, MAX_LIVES, PEEK_COST, PERKS, QUIRKS, reduceMotion, SPAWN, TAG_TIME, VIP_WINDOW } from './config.js';
 import { applyModeHud, audio, coach, colorHex, comboMul, confetti, formatTime, freeGuesses, markAllSlots, markTarget, modelCache, PARK_ANGLE, parkRadius, parkSpeed, pickupPatience, popScore, quotaFor, shiftTime, shuffle, tipMul, toast, ui, worldToScreen } from './core.js';
-import { angleToBay, drive, hornTick, stepExit, stepSnap } from './driving.js';
+import { angleToBay, drive, stepExit, stepSnap } from './driving.js';
 import { cancelPeek } from './input.js';
 import { deltaLine, levelBlock, showCard, showTitle } from './menus.js';
 import { arrivalGuest, valetHop } from './people.js';
@@ -418,7 +418,6 @@ export function updateClassic(dt) {
 
   if (G.phase === 'arrival' && G.activeCar) {
     drive(G.activeCar, dt);
-    if (G.activeCar.quirk === 'horn') hornTick(G.activeCar, dt);
     markAllSlots(false);
     markTarget(G.activeCar.slot, true);
 

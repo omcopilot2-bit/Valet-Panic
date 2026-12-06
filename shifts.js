@@ -6,10 +6,10 @@ import { disposeCar, makeRandomCar, placeCar, resetLot, seedCars, updateTags } f
 import { parkCar } from './classic.js';
 import { angleDifference, BOUNDS, DOOR, dropPath, DROPOFF, duelGoals, exitPath, duelStars, EXIT_LANE_BACK, EXIT_LANE_FRONT, HANDOFF, HANDOFF_ANGLE, HANDOFF_YAW, LEVELS, MAX_LIVES, PARKED_HALF, PLAYER_RUN_SPEED, reduceMotion, RUSH_PERKS, SPECIALS, VIP_WINDOW } from './config.js';
 import { applyModeHud, audio, bubble, coach, confetti, formatTime, markAllSlots, markTarget, modelCache, openSlots, parkRadius, parkSpeed, parkYaw, PARK_ANGLE, popScore, toast, ui, worldToScreen } from './core.js';
-import { angleToBay, drive, hornTick, stepExit, stepSnap } from './driving.js';
+import { angleToBay, drive, stepExit, stepSnap } from './driving.js';
 import { ringBurst } from './fx.js';
 import { armResultsKeys, cancelPeek } from './input.js';
-import { activePet, companionReact, enterBuilding, guide, otherPeople, poof, pushFromObstacles, pushFromPeople, removeFigure, spawnEquippedCompanion, spawnFigure, walkTo } from './people.js';
+import { activePet, companionReact, enterBuilding, guide, otherPeople, poof, pushFromPeople, removeFigure, spawnEquippedCompanion, spawnFigure, walkTo } from './people.js';
 import * as platform from './platform.js';
 import { addCoins, addXp, levelInfo, logRun, persist, recordEndlessShift, recordLevel, save, submitScore } from './progress.js';
 import { applyLevelLayout, clearToken, closePerkPicker, collectToken, fireEvent, nearMiss, offerShiftIntro, spawnToken, tokenDelay, tokenTexture, updateLevelProps } from './shifts-world.js';
@@ -86,7 +86,8 @@ export function startRush(opts) {
   const shiftNo = debugRun ? o.shiftNo : Number.isInteger(o.shiftNo) && o.shiftNo > LEVELS.length ? o.shiftNo : (LEVELS.find((l) => l.id === o.level)?.id || 1);
   const endless = shiftNo > LEVELS.length && !isTut && !sceneLab;
   const authoredId = Number.isInteger(o.level) ? o.level : shiftNo;
-  const lv = isTut ? LEVELS[0] : endless ? generateEndlessShift(shiftNo) : (LEVELS.find((l) => l.id === authoredId) || LEVELS[0]);
+  const tutorialLevel = LEVELS.find((level) => level.name === 'Cone Alley') || LEVELS[0];
+  const lv = isTut ? tutorialLevel : endless ? generateEndlessShift(shiftNo) : (LEVELS.find((l) => l.id === authoredId) || LEVELS[0]);
   if (!isTut && !sceneLab) G.lastRushOpts = debugRun ? { shiftNo, debugRun: true } : endless ? { shiftNo } : { level: lv.id };
   closePerkPicker();
   G.mode = 'rush';
@@ -100,15 +101,16 @@ export function startRush(opts) {
     lv, shiftNo, level: lv.diff, sceneLab, debugRun, tutorialRun: isTut, petFinds: 0, petPets: 0, elapsed: 0, chain: 0, meter: 0, mult: 1, maxMult: 1, parked: 0,
     spawnIn: 1.5, nextSlot: null, nitro: 0, boost: 0, tokenIn: 28, hudT: 0, lastTick: -1,
     fullWarned: false, autoT: 0, delivered: 0, calls: [], arrived: 0, guestTotal: sceneLab ? Infinity : isTut ? 1 : lv.guests, doneT: null, closingNoted: false,
+    exitClearT: 0, resultsShown: false,
     waiting: null, inbound: null, queued: [], queueWait: 0, pl: null, near: null, rival: null, stallT: 0,
     picking: false, stats: newRushStats(), endNext: null,
-    wedding: 0, vipNext: 0, coffee: 0, perfectStreak: 0, hornCd: 0, doorT: 0, doorman: null,
+    wedding: 0, vipNext: 0, coffee: 0, perfectStreak: 0, doorT: 0, doorman: null,
     enterT: 0, stillT: 0, lastPark: null,
     eventIn: 26 + Math.random() * 10,
     mini: isTut || sceneLab || debugRun ? null : (shiftNo - 1) % MINI_GOALS.length,
     perks: Object.fromEntries(RUSH_PERKS.map((p) => [p.key, 0])),
   });
-  Object.assign(tutorial, { on: isTut, step: 'key', spawned: false, doneT: 0 });
+  Object.assign(tutorial, { on: isTut, step: 'key', spawned: false, doneT: 0, transitionT: 0, pendingCallCar: null });
   resetLot();
   G.seconds = lv.secs;
   G.running = true;
@@ -153,6 +155,33 @@ export function finishTutorial(skipped) {
 }
 
 export function endRush(cleared = false) {
+  if (rush.resultsShown) return;
+  rush.resultsShown = true;
+  try {
+    endRushCore(cleared);
+  } catch (error) {
+    console.error('Could not build the shift results screen', error);
+    showEmergencyShiftResults();
+  }
+}
+
+function showEmergencyShiftResults() {
+  if (!ui.overlay || !ui.hero) return;
+  document.body.classList.add('menu');
+  ui.overlay.classList.remove('title', 'hide');
+  ui.hero.classList.remove('menu-has-back');
+  ui.hero.innerHTML = `<div class="hero-eyebrow">SHIFT ${rush.shiftNo} · ${rush.lv?.name || 'VALET SHIFT'}</div>
+    <h1>Shift <em>ended.</em></h1>
+    <p>The shift is over, but its full results could not be displayed. Your progress has been saved where possible.</p>
+    <div class="features"><div class="feature"><b>${G.score}</b>SHIFT SCORE</div>
+      <div class="feature"><b>${rush.parked}</b>PARKED</div><div class="feature"><b>${rush.delivered}</b>RETURNED</div></div>
+    <button class="play rush" id="emergencyRetry">Try this shift again</button>
+    <button class="play ghost" id="emergencyReload">Return to title</button>`;
+  ui.hero.querySelector('#emergencyRetry')?.addEventListener('click', () => startRush(G.lastRushOpts || { level: rush.lv?.id || 1 }));
+  ui.hero.querySelector('#emergencyReload')?.addEventListener('click', () => location.reload());
+}
+
+function endRushCore(cleared = false) {
   G.running = false;
   G.paused = false;
   cancelPeek();
@@ -227,10 +256,16 @@ export function endRush(cleared = false) {
   let petCard = null, afford = null;
   if (!debugRun && !rush.sceneLab && !rush.tutorialRun) {
     const equipped = companionById(save.equippedCompanion);
-    const bond = equipped ? addBond(equipped.id, stars ? 2 : 1) : null;
-    if (bond) {
-      const tier = bondTier(bond.after), lines = equipped.voice[stars ? 'win' : 'lose'];
-      petCard = { icon: equipped.icon, name: equipped.name, line: lines[Math.floor(Math.random() * lines.length)], gain: bond.after - bond.before, bond: bond.after, tier, perk: BOND_PERKS[tier], tierUp: tier > bondTier(bond.before) };
+    try {
+      const bond = equipped ? addBond(equipped.id, stars ? 2 : 1) : null;
+      if (bond) {
+        const tier = bondTier(bond.after), lines = equipped.voice?.[stars ? 'win' : 'lose'];
+        if (Array.isArray(lines) && lines.length) {
+          petCard = { icon: equipped.icon, name: equipped.name, line: lines[Math.floor(Math.random() * lines.length)], gain: bond.after - bond.before, bond: bond.after, tier, perk: BOND_PERKS[tier], tierUp: tier > bondTier(bond.before) };
+        }
+      }
+    } catch (error) {
+      console.warn('Could not apply companion shift bond; continuing to results', error);
     }
     afford = COMPANIONS.find((pet) => !save.ownedCompanions.includes(pet.id) && pet.price <= save.coins) || null;
   }
@@ -366,7 +401,11 @@ export function rushParked(car, bay, q, perfect) {
     confetti(bay.x, bay.z);
     if (!reduceMotion) G.punch = Math.max(G.punch, 0.6);
   }
-  if (tutorial.on) { tutorial.step = 'call'; startCall(car); }   // guided run: the guest wants to leave right away
+  if (tutorial.on) {
+    tutorial.step = 'transition';
+    tutorial.transitionT = 1.5;
+    tutorial.pendingCallCar = car;
+  }
   updateRushHUD();
 }
 
@@ -445,6 +484,7 @@ export function boardCar(fig, spot) {
 export function playerExit(x, z) {
   const pl = rush.pl;
   if (!pl) return;
+  if (tutorial.on && tutorial.step === 'transition') { x = 0; z = 0; }
   pl.mode = 'foot';
   pl.x = x; pl.z = z; pl.yaw = 0;
   if (pl.fig) removeFigure(pl.fig);
@@ -580,7 +620,6 @@ function enterCar(car) {
     car.vipActive = false;
     car.tag.visible = false;
     car.delivering = true;
-    car.honk = 2;
     call.state = 'driving';
     G.activeCar = car;
     if (tutorial.on) tutorial.step = 'deliver';
@@ -680,9 +719,10 @@ function stepArrive(c, dt) {
   c.waiting = true;
   c.waitLeft = keyWait();
   addMark(c, 'key', 0xffc247);
-  const spawnSpot = [[0.3, -1.3], [0.3, 1.3], [-1.3, -1.1], [1.9, -1.1]]
-    .map(([dx, dz]) => ({ x: DROPOFF.x + dx, z: DROPOFF.z + dz }))
-    .find((p) => !pushFromObstacles({ x: p.x, z: p.z }, 0.35)) || { x: DROPOFF.x + 0.3, z: DROPOFF.z - 1.3 };
+  const departures = rush.lv.id === 6;
+  const spawnSpot = departures
+    ? { x: DROPOFF.x + 0.3, z: DROPOFF.z + 2.8 }   // clear the drop-off ring, then walk around the car's nose
+    : { x: DROPOFF.x, z: DROPOFF.z - 2.8 };        // guests step out beyond the ring before heading to the lobby
   const g = spawnFigure('guest', spawnSpot.x, spawnSpot.z, 0);
   walkTo(g, dropPath(), 3.6, enterBuilding);
   if (c.special) bubble(SPECIALS[c.special].line, spawnSpot.x, spawnSpot.z);
@@ -785,7 +825,9 @@ function startCall(car) {
   guest.after = 'wave';
   const path = exitPath().map((p) => p.slice());
   for (const p of path.slice(-2)) p[1] -= idx * 0.9;           // later guests queue along the curb instead of overlapping
-  walkTo(guest, path, 3.2);
+  walkTo(guest, path, 3.2, (f) => {
+    f.yaw = Math.atan2(HANDOFF.x - f.root.position.x, HANDOFF.z - f.root.position.z);
+  });
   addMark(car, 'bell', 0xff8a3d);
   car.called = true;
   car.leaveIn = undefined;
@@ -948,7 +990,6 @@ export function updateRush(dt) {
   if (rush.boost > 0) rush.boost -= dt;
   if (rush.coffee > 0) rush.coffee -= dt;
   if (rush.wedding > 0) rush.wedding -= dt;
-  rush.hornCd -= dt;
   G.nearCd -= dt;
   if (rush.doorT > 0) {
     rush.doorT -= dt;
@@ -964,6 +1005,17 @@ export function updateRush(dt) {
   if (tutorial.on && tutorial.step === 'done') {
     tutorial.doneT -= dt;
     if (tutorial.doneT <= 0) { finishTutorial(false); return; }
+  }
+  if (tutorial.on && tutorial.step === 'transition') {
+    tutorial.transitionT -= dt;
+    if (tutorial.transitionT <= 0) {
+      const car = tutorial.pendingCallCar;
+      tutorial.transitionT = 0;
+      tutorial.pendingCallCar = null;
+      tutorial.step = 'call';
+      if (car?.parked) startCall(car);
+      updateRushHUD();
+    }
   }
 
   // Combo meter drains; let it empty and the chain is lost.
@@ -985,7 +1037,6 @@ export function updateRush(dt) {
 
   if (G.activeCar) {
     drive(G.activeCar, dt);
-    if (G.activeCar.quirk === 'horn') hornTick(G.activeCar, dt);
     nearMiss(G.activeCar);
 
     if (G.activeCar.vipActive) {
@@ -1054,8 +1105,10 @@ export function updateRush(dt) {
       // Delivered: the car stands still while the guest climbs in...
       c.handoffT -= dt;
       if (c.handoffT <= 0) {
-        // Clear the curb before taking the front exit lane.
-        c.leaving = true; c.exit = true; c.exitLane = EXIT_LANE_FRONT;
+        // Departures' pickup ring sits on the right curb; let guest cars continue straight
+        // out from that curb instead of first crossing the lot to the usual front lane.
+        c.leaving = true; c.exit = true;
+        c.exitLane = rush.lv.id === 6 ? HANDOFF.z : EXIT_LANE_FRONT;
         c.exitRoute = rush.lv.id === 4 ? coneAlleyExitRoute()
           : c.slot && c.slot.exitRoute ? c.slot.exitRoute : undefined;
         c.exitRouteIndex = 0;
@@ -1067,14 +1120,25 @@ export function updateRush(dt) {
     }
   }
 
-  // Closing time: when the last guest has arrived and the lot is empty, the shift is complete.
+  // Closing time: once every guest obligation is finished, only exit animations can remain.
+  // A blocked exit route must not keep the result screen from appearing forever.
   if (!tutorial.on) {
     if (!closing && !rush.sceneLab) {
       rush.eventIn -= dt;
       if (rush.eventIn <= 0) { fireEvent(); rush.eventIn = 28 + Math.random() * 14; }
     }
     if (closing && !rush.closingNoted) { rush.closingNoted = true; toast('🌙 Last guest! Hand every car back to finish the shift.'); }
-    if (closing && rush.doneT == null && cars.size === 0 && !rush.waiting && !rush.inbound && !G.activeCar && !rush.calls.length) {
+    const noGuestWork = closing && !rush.waiting && !rush.inbound && !rush.queued.length && !G.activeCar && !rush.calls.length;
+    const onlyExitTrafficRemains = noGuestWork && [...cars].every((car) => car.leaving && !(car.handoffT > 0));
+    rush.exitClearT = onlyExitTrafficRemains ? rush.exitClearT + dt : 0;
+    if (onlyExitTrafficRemains && rush.exitClearT >= 15 && cars.size > 0) {
+      // The guest has already left; discard cars whose exit AI failed to reach the road.
+      for (const car of [...cars]) {
+        if (car.slot?.car === car) car.slot.car = null;
+        disposeCar(car);
+      }
+    }
+    if (closing && rush.doneT == null && cars.size === 0 && !rush.waiting && !rush.inbound && !rush.queued.length && !G.activeCar && !rush.calls.length) {
       rush.doneT = 1.8;
       toast('🎉 Lot empty! Every guest served.');
       audio.play('perfect');
@@ -1105,6 +1169,7 @@ export function updateRush(dt) {
     markTarget(G.activeCar.slot, true);
     const nx = rush.nextSlot;
     if (nx && !nx.car && nx !== G.activeCar.slot) {
+      nx.glow.visible = true;
       nx.glow.material.opacity = 0.3;
       nx.glow.material.color.set(0x6cc8ff);
       nx.glow.scale.setScalar(parkRadius() / 1.7);
@@ -1115,6 +1180,7 @@ export function updateRush(dt) {
   for (const cl of rush.calls) {
     if (cl.state !== 'waiting' || !cl.car.slot) continue;
     const g = cl.car.slot.glow;
+    g.visible = true;
     g.material.opacity = 0.8;
     g.material.color.set(0xff8a3d);
     g.scale.setScalar(1.3 * (1 + Math.sin(performance.now() * 0.006) * 0.05));

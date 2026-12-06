@@ -11,8 +11,10 @@ const DEFAULTS = () => ({
   xp: 0,
   coins: 0,
   ownedCompanions: [],
+  ownedItems: null,   // locker items bought with coins; null marks a legacy save to migrate
   petBond: {},
   equippedCompanion: null,
+  companionsEnabled: true,
   best: 0,            // best Classic night
   bestRush: 0,        // best Rush run
   tut: { classic: false, rush: false },
@@ -52,7 +54,19 @@ function normalizeEconomySave() {
     if (Number.isFinite(value) && value > 0) bond[id] = Math.min(value, 9999);
   }
   save.petBond = bond;
+  const all = shopItems();
+  const valid = new Set(all.map(({ kind, item }) => `${kind}:${item.id}`));
+  if (!Array.isArray(save.ownedItems)) {
+    // Older saves treated reaching an item level as ownership. Preserve those unlocks.
+    save.ownedItems = all.filter(({ item }) => (item.level || 1) <= playerLevel()).map(({ kind, item }) => `${kind}:${item.id}`);
+  }
+  save.ownedItems = [...new Set(save.ownedItems.filter((key) => valid.has(key)))];
 }
+
+const SHOP_KINDS = [['outfit', OUTFITS], ['bay', BAY_THEMES], ['confetti', CONFETTI], ['hat', HATS], ['horn', HORNS]];
+const shopItems = () => SHOP_KINDS.flatMap(([kind, list]) => list.map((item) => ({ kind, item })));
+export const itemPrice = (item) => ((item.level || 1) <= 1 ? 0 : (item.level || 1) * 30);
+export const isOwned = (kind, item) => (item.level || 1) <= 1 || (save.ownedItems || []).includes(`${kind}:${item.id}`);
 
 function parseSave(raw) {
   if (!raw) return null;
@@ -131,12 +145,12 @@ export function levelInfo(xp = save.xp) {
 export const playerLevel = () => levelInfo().level;
 
 const ALL_ITEMS = [
-  ...PAINTS.filter((p) => p.level).map((p) => ({ level: p.level, text: `🎨 ${p.name} car paint` })),
-  ...OUTFITS.filter((o) => o.level > 1).map((o) => ({ level: o.level, text: `🧥 ${o.name} uniform` })),
-  ...BAY_THEMES.filter((b) => b.level > 1).map((b) => ({ level: b.level, text: `🅿️ ${b.name} bay lines` })),
-  ...CONFETTI.filter((c) => c.level > 1).map((c) => ({ level: c.level, text: `🎉 ${c.name} confetti` })),
-  ...HATS.filter((h) => h.level > 1).map((h) => ({ level: h.level, text: `🎩 ${h.name} hat` })),
-  ...HORNS.filter((h) => h.level > 1).map((h) => ({ level: h.level, text: `📯 ${h.name} car horn` })),
+  ...PAINTS.filter((p) => p.level).map((p) => ({ level: p.level, text: `🎨 ${p.name} car paint`, shop: false })),
+  ...OUTFITS.filter((o) => o.level > 1).map((o) => ({ level: o.level, text: `🧥 ${o.name} uniform`, shop: true })),
+  ...BAY_THEMES.filter((b) => b.level > 1).map((b) => ({ level: b.level, text: `🅿️ ${b.name} bay lines`, shop: true })),
+  ...CONFETTI.filter((c) => c.level > 1).map((c) => ({ level: c.level, text: `🎉 ${c.name} confetti`, shop: true })),
+  ...HATS.filter((h) => h.level > 1).map((h) => ({ level: h.level, text: `🎩 ${h.name} hat`, shop: true })),
+  ...HORNS.filter((h) => h.level > 1).map((h) => ({ level: h.level, text: `📯 ${h.name} car horn`, shop: true })),
 ];
 
 // Awards XP and reports which levels and unlocks it triggered.
@@ -144,7 +158,8 @@ export function addXp(n) {
   const before = levelInfo().level;
   save.xp += Math.max(0, Math.round(n));
   const after = levelInfo().level;
-  const unlocked = ALL_ITEMS.filter((it) => it.level > before && it.level <= after).map((it) => it.text);
+  const unlocked = ALL_ITEMS.filter((it) => it.level > before && it.level <= after)
+    .map((it) => `${it.text} · ${it.shop ? 'now in the Locker shop' : 'unlocked automatically'}`);
   persist();
   return { before, after, unlocked, gained: Math.max(0, Math.round(n)) };
 }
@@ -175,6 +190,25 @@ export function equipCompanion(id) {
   return true;
 }
 
+export function setCompanionsEnabled(enabled) {
+  save.companionsEnabled = Boolean(enabled);
+  persist();
+  return save.companionsEnabled;
+}
+
+export function purchaseItem(kind, id) {
+  const item = SHOP_KINDS.find(([itemKind]) => itemKind === kind)?.[1].find((candidate) => candidate.id === id);
+  if (!item) return { ok: false, reason: 'unknown' };
+  if (isOwned(kind, item)) return { ok: false, reason: 'owned', item };
+  if (!isUnlocked(item)) return { ok: false, reason: 'level', item };
+  const price = itemPrice(item);
+  if (save.coins < price) return { ok: false, reason: 'funds', item, price };
+  save.coins -= price;
+  save.ownedItems.push(`${kind}:${id}`);
+  persist();
+  return { ok: true, item, price };
+}
+
 export const bondOf = (id) => (save.petBond && save.petBond[id]) || 0;
 
 export function addBond(id, amount = 1) {
@@ -189,13 +223,13 @@ export function setDebugCompanion(id) {
   debugCompanionId = companionById(id) ? id : null;
 }
 
-export const equippedCompanion = () => companionById(debugCompanionId || save.equippedCompanion);
+export const equippedCompanion = () => save.companionsEnabled ? companionById(debugCompanionId || save.equippedCompanion) : null;
 
 export const isUnlocked = (item) => (item.level || 1) <= playerLevel();
 
 export function equip(kind, id) { save.equipped[kind] = id; persist(); }
 export function equippedItem(kind, list) {
-  const found = list.find((i) => i.id === save.equipped[kind] && isUnlocked(i));
+  const found = list.find((i) => i.id === save.equipped[kind] && isOwned(kind, i));
   return found || list[0];
 }
 

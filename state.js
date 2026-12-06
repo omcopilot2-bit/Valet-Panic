@@ -67,8 +67,8 @@ export const rush = {
   hudT: 0, lastTick: -1, fullWarned: false, autoT: 0,
   delivered: 0, calls: [],          // guests waiting at the PICK-UP curb (several at higher levels)
   waiting: null, inbound: null, queued: [], queueWait: 0, pl: null, near: null, rival: null, stallT: 0,   // rival: the AI valet you race (null in the tutorial)
-  arrived: 0, guestTotal: 0, doneT: null, closingNoted: false, endNext: null, mini: null,
-  enterT: 0, stillT: 0, lastPark: null, hornCd: 0, doorT: 0, doorman: null,     // on-foot / park timers and the lobby doorman
+  arrived: 0, guestTotal: 0, doneT: null, closingNoted: false, exitClearT: 0, resultsShown: false, endNext: null, mini: null,
+  enterT: 0, stillT: 0, lastPark: null, doorT: 0, doorman: null,     // on-foot / park timers and the lobby doorman
   eventIn: 0, wedding: 0, vipNext: 0, coffee: 0, perfectStreak: 0,   // random events and boons
   picking: false, musicT: 0, stats: newRushStats(),
   perks: Object.fromEntries(RUSH_PERKS.map((p) => [p.key, 0])),
@@ -86,7 +86,7 @@ export const addTime = (s) => { G.seconds = Math.min(rushCap(), G.seconds + s); 
 export const hooks = { rushHud: () => {} };
 
 // Guided first run: the clock is frozen and one car walks you through the whole loop.
-export const tutorial = { on: false, step: '', dist: 0, spawned: false, doneAt: 0 };
+export const tutorial = { on: false, step: '', dist: 0, spawned: false, doneAt: 0, transitionT: 0, pendingCallCar: null };
 
 export const keys = new Set();
 export const touchInput = { walkX: 0, walkY: 0, steer: 0, steerTarget: 0, gas: false, brake: false, reverse: false };

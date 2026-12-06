@@ -10,6 +10,7 @@ import { clearToken } from './shifts-world.js';
 import { clearMark, endCall } from './shifts.js';
 import { cars, G, perks, rush, slots, tutorial } from './state.js';
 import { addTextTexture } from './world.js';
+import { mergeGeometries } from './assets/utils/BufferGeometryUtils.js';
 
 // Shared by every car, so never disposed per-car.
 export const SHADOW_GEO = new THREE.CircleGeometry(1.18, 32);
@@ -17,12 +18,85 @@ export const SHADOW_GEO = new THREE.CircleGeometry(1.18, 32);
 export const SHADOW_MAT = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.24, depthWrite: false });
 
 const LIGHT_GEO = new THREE.BoxGeometry(0.22, 0.1, 0.06);
+const CAR_SHADOW_LOCAL = new THREE.Object3D();
+CAR_SHADOW_LOCAL.rotation.x = -Math.PI / 2;
+CAR_SHADOW_LOCAL.position.y = 0.025;
+CAR_SHADOW_LOCAL.scale.set(0.9, 1.4, 1);
+CAR_SHADOW_LOCAL.updateMatrix();
+let carShadowBatch = null;
+const carShadowMatrix = new THREE.Matrix4();
+
+// Vehicle contact shadows share one dynamic instanced draw instead of one draw
+// per car. Matrices follow the same car roots, so steering and parking stay in sync.
+export function syncCarShadows() {
+  if (!carShadowBatch) {
+    carShadowBatch = new THREE.InstancedMesh(SHADOW_GEO, SHADOW_MAT, 256);
+    carShadowBatch.name = 'car-contact-shadows';
+    carShadowBatch.userData.drawCategory = 'cars';
+    carShadowBatch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    carShadowBatch.frustumCulled = false;
+    carShadowBatch.raycast = () => {};
+    scene.add(carShadowBatch);
+  }
+  let index = 0;
+  for (const car of cars) {
+    if (car.root.parent !== scene || index >= 256) continue;
+    car.root.updateMatrixWorld(true);
+    carShadowMatrix.multiplyMatrices(car.root.matrixWorld, CAR_SHADOW_LOCAL.matrix);
+    carShadowBatch.setMatrixAt(index++, carShadowMatrix);
+  }
+  carShadowBatch.count = index;
+  carShadowBatch.instanceMatrix.needsUpdate = true;
+}
 
 function cloneMaterials(root) {
   root.traverse((o) => {
     if (!o.isMesh) return;
     o.material = Array.isArray(o.material) ? o.material.map((m) => m.clone()) : o.material.clone();
   });
+}
+
+// The supplied cars use five or six separate GLB primitives despite sharing a
+// single material. Keep the steerable front wheels independent; combine the
+// fixed chassis, rear wheels and trim into one mesh per source material.
+function mergeFixedCarMeshes(root) {
+  root.updateMatrixWorld(true);
+  const inverseRoot = root.matrixWorld.clone().invert();
+  const batches = new Map();
+  root.traverse((object) => {
+    if (!object.isMesh || Array.isArray(object.material) || /^wheel-front-(left|right)$/i.test(object.name || '')) return;
+    const material = object.material;
+    const attrs = Object.entries(object.geometry.attributes)
+      .map(([name, attr]) => `${name}:${attr.itemSize}:${attr.array.constructor.name}`)
+      .sort().join(',');
+    const key = `${material.uuid}|${attrs}|${object.castShadow ? 1 : 0}|${object.receiveShadow ? 1 : 0}`;
+    let batch = batches.get(key);
+    if (!batch) {
+      batch = { material, castShadow: object.castShadow, receiveShadow: object.receiveShadow, sources: [], geometries: [] };
+      batches.set(key, batch);
+    }
+    const geometry = object.geometry.clone();
+    geometry.clearGroups();
+    geometry.applyMatrix4(inverseRoot.clone().multiply(object.matrixWorld));
+    batch.sources.push(object);
+    batch.geometries.push(geometry);
+  });
+  for (const batch of batches.values()) {
+    if (batch.geometries.length < 2) {
+      batch.geometries.forEach((geometry) => geometry.dispose());
+      continue;
+    }
+    const geometry = mergeGeometries(batch.geometries, false);
+    batch.geometries.forEach((source) => source.dispose());
+    if (!geometry) continue;
+    for (const source of batch.sources) source.parent.remove(source);
+    const merged = new THREE.Mesh(geometry, batch.material);
+    merged.name = 'merged-car-chassis';
+    merged.castShadow = batch.castShadow;
+    merged.receiveShadow = batch.receiveShadow;
+    root.add(merged);
+  }
+  root.updateMatrixWorld(true);
 }
 
 function normalizeModel(root) {
@@ -34,7 +108,14 @@ function normalizeModel(root) {
   root.position.x -= (bb.min.x + bb.max.x) / 2;
   root.position.z -= (bb.min.z + bb.max.z) / 2;
   root.position.y -= bb.min.y;
-  root.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    // Cars already have a soft instanced contact shadow; a shadow-map caster for
+    // every moving car adds another pass submission without useful extra detail.
+    o.castShadow = false;
+    o.receiveShadow = true;
+  });
+  mergeFixedCarMeshes(root);
   cloneMaterials(root);
   return root;
 }
@@ -94,7 +175,7 @@ function makeCar(file, color, id, colorIndex, quirk = null, vip = false, special
     id, file, color, colorIndex, quirk, vip, special, vipActive: vip,
     root: wrapper, body, frontWheels, tag: null,
     x: 0, z: 0, yaw: 0, vx: 0, vz: 0, speed: 0,
-    slot: null, parked: false, exit: false, exitLane: 0, snap: null, honk: 2,
+    slot: null, parked: false, exit: false, exitLane: 0, snap: null,
     parkQuality: 0, tagTimer: 0, peekTimer: 0, peeked: false,
   };
 
@@ -111,26 +192,28 @@ function makeCar(file, color, id, colorIndex, quirk = null, vip = false, special
   wrapper.add(tag);
   car.tag = tag;
 
-  const shadow = new THREE.Mesh(SHADOW_GEO, SHADOW_MAT);
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
-  shadow.scale.set(0.9, 1.4, 1);
-  shadow.raycast = () => {};   // ...and neither do the fake shadows
-  wrapper.add(shadow);
-
   // Headlights and tail lights (the tail lights glow red when you brake, white when you reverse).
-  car.tailMat = new THREE.MeshBasicMaterial({ color: 0x7a1410, toneMapped: false });
-  car.headMat = new THREE.MeshBasicMaterial({ color: 0xfff0c0, toneMapped: false });
+  car.lightsMat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, toneMapped: false });
+  const lights = new THREE.InstancedMesh(LIGHT_GEO, car.lightsMat, 4);
+  lights.name = 'car-lights';
+  lights.raycast = () => {};
+  const lightTransform = new THREE.Object3D();
+  let lightIndex = 0;
   for (const sx of [-0.42, 0.42]) {
-    const t = new THREE.Mesh(LIGHT_GEO, car.tailMat);
-    t.position.set(sx, 0.55, -1.42);
-    t.raycast = () => {};
-    wrapper.add(t);
-    const h = new THREE.Mesh(LIGHT_GEO, car.headMat);
-    h.position.set(sx, 0.52, 1.42);
-    h.raycast = () => {};
-    wrapper.add(h);
+    lightTransform.position.set(sx, 0.55, -1.42);
+    lightTransform.updateMatrix();
+    lights.setMatrixAt(lightIndex, lightTransform.matrix);
+    lights.setColorAt(lightIndex, new THREE.Color(0x7a1410));
+    lightIndex++;
+    lightTransform.position.set(sx, 0.52, 1.42);
+    lightTransform.updateMatrix();
+    lights.setMatrixAt(lightIndex, lightTransform.matrix);
+    lights.setColorAt(lightIndex, new THREE.Color(0xfff0c0));
+    lightIndex++;
   }
+  lights.instanceMatrix.needsUpdate = true;
+  if (lights.instanceColor) lights.instanceColor.needsUpdate = true;
+  wrapper.add(lights);
 
   wrapper.userData.gameCar = car;
   cars.add(car);
@@ -146,7 +229,7 @@ export function disposeCar(car) {
     if (!o.isMesh) return;
     (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
   });
-  if (car.tailMat) { car.tailMat.dispose(); car.headMat.dispose(); }
+  if (car.lightsMat) car.lightsMat.dispose();
   if (car.tag) {
     car.tag.material.map.dispose();
     car.tag.material.dispose();
@@ -194,9 +277,15 @@ export function makeRandomCar(withExtras = true) {
   const parked = [...cars].filter((c) => c.parked);
   let file, colorIndex;
   const pool = paintPool();
+  const colorCounts = new Map(pool.map((index) => [index, 0]));
+  for (const car of cars) {
+    if (colorCounts.has(car.colorIndex)) colorCounts.set(car.colorIndex, colorCounts.get(car.colorIndex) + 1);
+  }
+  const leastUsedCount = Math.min(...colorCounts.values());
+  const leastUsedColors = pool.filter((index) => colorCounts.get(index) === leastUsedCount);
   for (let t = 0; t < 40; t++) {
     file = MODEL_FILES[Math.floor(Math.random() * MODEL_FILES.length)];
-    colorIndex = pool[Math.floor(Math.random() * pool.length)];
+    colorIndex = leastUsedColors[Math.floor(Math.random() * leastUsedColors.length)];
     if (!parked.some((c) => c.file === file && c.colorIndex === colorIndex)) break;
   }
 

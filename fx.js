@@ -4,7 +4,12 @@ import { reduceMotion } from './config.js';
 import { scene } from './core.js';
 import { cars } from './state.js';
 
-const FX_MAX = 70;
+// Transient sprites are one draw apiece. Keep their peak count lower on constrained
+// phones/tablets so collisions and parking bursts cannot create a sudden GPU spike.
+const smallDevice = (navigator.deviceMemory && navigator.deviceMemory <= 4)
+  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4)
+  || (navigator.maxTouchPoints > 0 && Math.min(innerWidth, innerHeight) >= 700);
+const FX_MAX = smallDevice ? 36 : 70;
 
 const fxList = [];
 
@@ -31,6 +36,7 @@ export function puff(x, y, z, o = {}) {
   const m = new THREE.SpriteMaterial({ map: FX_TEX, color: o.color ?? 0xcfd8dc, transparent: true, opacity: o.opacity ?? 0.5, depthWrite: false, toneMapped: false });
   if (o.add) m.blending = THREE.AdditiveBlending;
   const s = new THREE.Sprite(m);
+  s.userData.drawCategory = 'effects';
   s.position.set(x, y, z);
   s.raycast = () => {};
   const size = o.size ?? 0.6;
@@ -44,6 +50,7 @@ export function ringBurst(x, z, color = 0xffd34a) {
   if (reduceMotion || fxList.length >= FX_MAX) return;
   const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
   const s = new THREE.Mesh(RING_GEO, m);
+  s.userData.drawCategory = 'effects';
   s.rotation.x = -Math.PI / 2;
   s.position.set(x, 0.1, z);
   s.raycast = () => {};

@@ -198,6 +198,7 @@ export function formatTime() {
 
 export function markTarget(slot, on) {
   if (!slot) return;
+  slot.glow.visible = on;
   slot.glow.material.opacity = on ? 0.8 : 0;
   if (on) {
     slot.glow.material.color.set(0xffc247);

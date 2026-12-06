@@ -3,12 +3,13 @@ import { resetLot, seedCars } from './cars.js';
 import { start } from './classic.js';
 import { BAY_THEMES, CONFETTI, HATS, HORNS, levelMods, LEVELS, OUTFITS, PAINTS } from './config.js';
 import { $, applyModeHud, audio, modelCache, TITLE_HTML, toast, ui } from './core.js';
-import { BOND_PERKS, bondTier, COMPANIONS } from './economy.js';
+import { BOND_PERKS, bondTier, companionById, COMPANIONS } from './economy.js';
 import { cancelPeek, getSteerMode, setSteerMode } from './input.js';
 import * as platform from './platform.js';
-import { bondOf, equip, equipCompanion, equippedCompanion, equippedItem, isEndlessUnlocked, isLevelUnlocked, isUnlocked, levelBest, levelInfo, levelStars, nextShiftNumber, purchaseCompanion, runLogSummary, save, setDebugCompanion, totalStars } from './progress.js';
-import { applyLevelLayout } from './shifts-world.js';
+import { bondOf, equip, equipCompanion, equippedItem, isEndlessUnlocked, isLevelUnlocked, isOwned, isUnlocked, itemPrice, levelBest, levelInfo, levelStars, nextShiftNumber, purchaseCompanion, purchaseItem, runLogSummary, save, setCompanionsEnabled, setDebugCompanion, totalStars } from './progress.js';
+import { applyLevelLayout, releaseHorn } from './shifts-world.js';
 import { finishTutorial, startRush } from './shifts.js';
+import { generateEndlessShift } from './shift-generator.js';
 import { G, keys, rush, tut, tutorial } from './state.js';
 import { venueName } from './venues.js';
 import { setBayTheme } from './world.js';
@@ -50,43 +51,90 @@ export function adviceFor(st) {
   return items.length ? items[0].text : 'A clean run: no crashes, no walk-outs. Try a later shift for a tougher test.';
 }
 
-/* ---------- Locker: equip what you unlock ---------- */
+/* ---------- Locker: buy and equip level-unlocked cosmetics ---------- */
 export function applyCosmetics() { setBayTheme(equippedItem('bay', BAY_THEMES)); }
+
+const ITEM_ICONS = { hat: { cap: '🧢', tophat: '🎩', beret: '🎨', crown: '👑' }, horn: { classic: '📯', beep: '📢', trumpet: '🎺' } };
+const hexCss = (n) => '#' + n.toString(16).padStart(6, '0');
+
+function itemPreview(kind, it) {
+  if (kind === 'outfit') return `<span class="pv pv-outfit" style="--a:${hexCss(it.coat)};--b:${hexCss(it.trim)}"></span>`;
+  if (kind === 'bay') return `<span class="pv pv-bay" style="--a:${hexCss(it.color)}"></span>`;
+  if (kind === 'confetti') return `<span class="pv pv-confetti">${it.colors.map((color, i) => `<i style="background:${color};--i:${i}"></i>`).join('')}</span>`;
+  return `<span class="pv pv-emoji">${(ITEM_ICONS[kind] && ITEM_ICONS[kind][it.id]) || '🎁'}</span>`;
+}
 
 function showLocker() {
   const li = levelInfo();
   const handlers = { lockBack: showTitle };
-  const row = (title, kind, list) => `<div><h3>${title}</h3><div class="chips">${list.map((it) => {
-    const open = isUnlocked(it);
-    const on = equippedItem(kind, list).id === it.id;
-    const id = `eq_${kind}_${it.id}`;
-    if (open) handlers[id] = () => { equip(kind, it.id); applyCosmetics(); if (kind === 'horn') audio.play('honk', 0, it.id); showLocker(); };
-    return `<button class="chip${on ? ' on' : ''}" id="${id}"${open ? '' : ' disabled'}>${open ? '' : `🔒 Lv ${it.level} · `}${it.name}${on ? ' ✓' : ''}</button>`;
-  }).join('')}</div></div>`;
-  const paints = PAINTS.filter((p) => p.level).map((p) => {
-    const open = p.level <= li.level;
-    return `<span class="chip" style="opacity:${open ? 1 : 0.45};cursor:default"><span class="swatch" style="background:#${p.color.toString(16).padStart(6, '0')}"></span>${open ? '' : `🔒 Lv ${p.level} · `}${p.name}</span>`;
+  const section = (title, kind, list) => `<section class="locker-section"><h3>${title}</h3><div class="item-grid">${list.map((it) => {
+    const owned = isOwned(kind, it);
+    const on = owned && equippedItem(kind, list).id === it.id;
+    const reached = isUnlocked(it), price = itemPrice(it);
+    const id = `lk_${kind}_${it.id}`;
+    let state, label, meta;
+    if (owned) {
+      state = on ? ' on' : '';
+      label = on ? (kind === 'horn' ? 'Equipped · Hold' : 'Equipped ✓') : 'Equip';
+      meta = it.level > 1 ? 'OWNED' : 'STARTER';
+      if (!on || kind === 'horn') handlers[id] = () => {
+        if (on) return;
+        equip(kind, it.id); applyCosmetics(); showLocker();
+      };
+    } else if (reached) {
+      state = ' buy'; label = `Buy · 🪙 ${price}`; meta = 'UNLOCKED · READY TO BUY';
+      handlers[id] = () => {
+        const result = purchaseItem(kind, it.id);
+        if (!result.ok) {
+          toast(result.reason === 'funds' ? `Earn ${price - save.coins} more coins for ${it.name}.` : 'Not available yet.');
+          return;
+        }
+        equip(kind, it.id); applyCosmetics(); audio.play('jar');
+        toast(`${it.name} bought and equipped!`);
+        updateBestLine(); showLocker();
+      };
+    } else {
+      state = ' locked'; label = `🔒 Level ${it.level}`; meta = `REACH LEVEL ${it.level} TO BUY`;
+    }
+    const hornPreview = kind === 'horn' ? ` data-horn-preview="${it.id}" title="Hold to preview; release to stop"` : '';
+    return `<article class="item-card${state}">${itemPreview(kind, it)}<b class="item-name">${it.name}</b><span class="item-meta">${meta}</span>
+      <button class="item-btn" id="${id}"${hornPreview}${state === ' locked' || (on && kind !== 'horn') ? ' disabled' : ''}>${label}</button></article>`;
+  }).join('')}</div></section>`;
+  const paints = PAINTS.map((paint) => {
+    const open = !paint.level || paint.level <= li.level;
+    return `<span class="paint-chip${open ? '' : ' off'}"><span class="swatch" style="background:${hexCss(paint.color)}"></span>${open ? '' : `🔒 Lv ${paint.level} · `}${paint.name}</span>`;
   }).join('');
   showCard(`
     <div class="hero-eyebrow">VALET LOCKER · LEVEL ${li.level}</div>
     <h1>Your<br><em>locker.</em></h1>
-    <p>Earn XP from every run to unlock uniforms, bay lines, confetti and new car paints.</p>
+    <p>Level up to unlock new gear, then buy it with coins from your shifts.</p>
+    <div class="wallet-card"><span>YOUR COINS</span><b>🪙 ${save.coins}</b><small>Valet level ${li.level} · ${li.into}/${li.need} XP</small></div>
     <div class="lockers">
-      ${row('UNIFORM', 'outfit', OUTFITS)}
-      ${row('BAY LINES', 'bay', BAY_THEMES)}
-      ${row('CONFETTI', 'confetti', CONFETTI)}
-      ${row('VALET HAT', 'hat', HATS)}
-      ${row('CAR HORN (press H when driving)', 'horn', HORNS)}
-      <div><h3>CAR PAINTS (appear on the lot automatically)</h3><div class="chips">${paints}</div></div>
+      ${section('UNIFORM', 'outfit', OUTFITS)}
+      ${section('VALET HAT', 'hat', HATS)}
+      ${section('BAY LINES', 'bay', BAY_THEMES)}
+      ${section('CONFETTI', 'confetti', CONFETTI)}
+      ${section('CAR HORN (press H when driving)', 'horn', HORNS)}
+      <section class="locker-section"><h3>CAR PAINTS · APPEAR ON THE LOT AUTOMATICALLY</h3><div class="paint-row">${paints}</div></section>
     </div>
     <button class="play ghost" id="lockerCompanions">🪙 Companion shop</button>
-    <button class="play ghost" id="lockBack">Back</button>`, handlers);
-  document.getElementById('lockerCompanions')?.addEventListener('click', () => showCompanionShop());
+    <button class="play ghost" id="lockBack">Back</button>`, { ...handlers, lockerCompanions: showCompanionShop });
+  ui.hero.querySelectorAll('[data-horn-preview]').forEach((button) => {
+    const start = (event) => {
+      if (button.disabled) return;
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      audio.startHorn(button.dataset.hornPreview);
+    };
+    const stop = () => audio.stopHorn();
+    button.addEventListener('pointerdown', start);
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((event) => button.addEventListener(event, stop));
+  });
 }
 
 export function showCompanionShop() {
   const handlers = { petBack: showTitle };
-  const equipped = equippedCompanion();
+  const equipped = companionById(save.equippedCompanion);
   const cards = COMPANIONS.map((pet) => {
     const owned = save.ownedCompanions.includes(pet.id);
     const isEquipped = save.equippedCompanion === pet.id;
@@ -117,11 +165,17 @@ export function showCompanionShop() {
       <button class="companion-action${isEquipped ? ' selected' : ''}" id="${id}"${isEquipped || (!owned && !canAfford) ? ' disabled' : ''}>${action}</button>
     </article>`;
   }).join('');
+  handlers.petToggle = () => {
+    const enabled = setCompanionsEnabled(!save.companionsEnabled);
+    toast(enabled ? 'Companions will join your next shift.' : 'Companions are turned off.');
+    showCompanionShop();
+  };
   if (equipped) handlers.petUnequip = () => { equipCompanion(null); updateBestLine(); showCompanionShop(); };
   showCard(`<div class="hero-eyebrow">NOCTURNE VALET CLUB · COMPANIONS</div>
     <h1 style="font-size:clamp(34px,6vw,50px)">Bring a <em>buddy.</em></h1>
-    <p>Earn coins from shifts, adopt a companion, then equip it to follow your valet around the lot. Press F or tap your buddy to pet it: bond unlocks more tricks, a gold collar and a party hat.</p>
-    <div class="wallet-card"><span>YOUR COINS</span><b>🪙 ${save.coins}</b><small>${save.ownedCompanions.length}/${COMPANIONS.length} companions collected${equipped ? ` · ${equipped.name} equipped` : ' · No companion equipped'}</small></div>
+    <p>Earn coins from shifts, adopt a companion, then equip it to join your valet team. Press F or tap your buddy to pet it: bond unlocks more tricks, a gold collar and a party hat. You can turn companions off any time.</p>
+    <div class="wallet-card"><span>YOUR COINS</span><b>🪙 ${save.coins}</b><small>${save.ownedCompanions.length}/${COMPANIONS.length} companions collected${equipped ? ` · ${equipped.name} ${save.companionsEnabled ? 'equipped' : 'equipped, currently off'}` : ' · No companion equipped'}</small></div>
+    <button class="play ghost" id="petToggle" aria-pressed="${save.companionsEnabled}">Companions: ${save.companionsEnabled ? 'ON · Turn off' : 'OFF · Turn on'}</button>
     <div class="companion-shop">${cards}</div>
     ${equipped ? '<button class="play ghost" id="petUnequip">Unequip companion</button>' : ''}
     <button class="play ghost" id="petBack">Back</button>`, handlers);
@@ -160,6 +214,13 @@ export function showCard(html, handlers) {
   document.body.classList.add('menu');
   ui.overlay.classList.remove('title');
   ui.hero.innerHTML = html;
+  // Give the main shop and shift-selection menus a consistent, easy-to-reach back control.
+  const backKey = ['lockBack', 'petBack', 'lvBack', 'sceneLabBack', 'companionLabBack'].find((id) => handlers[id]);
+  if (backKey) {
+    ui.hero.classList.add('menu-has-back');
+    ui.hero.insertAdjacentHTML('afterbegin', '<button class="menu-back" id="menuBack" type="button" aria-label="Go back">← <span>Back</span></button>');
+    handlers.menuBack = handlers[backKey];
+  } else ui.hero.classList.remove('menu-has-back');
   ui.overlay.classList.remove('hide');
   for (const [id, fn] of Object.entries(handlers)) {
     document.getElementById(id).addEventListener('click', () => { audio.ensure(); fn(); });
@@ -254,6 +315,7 @@ function renderSteerOptions() {
 
 export function setPaused(p) {
   if (!G.running || p === G.paused || rush.picking) return;   // the perk picker owns the pause while it is open
+  releaseHorn();
   G.paused = p;
   keys.clear();
   cancelPeek();
@@ -373,37 +435,48 @@ export function showSceneLab() {
 }
 
 // Level select: every shift with its stars, best score and what makes it different.
-export function showLevelSelect() {
+export function showLevelSelect(requestedPage = null) {
   applyLevelLayout(null);
   const handlers = { lvBack: showTitle };
-  let highlighted = false;
-  const cards = LEVELS.map((lv) => {
-    const open = isLevelUnlocked(lv.id);
-    const st = levelStars(lv.id);
-    const id = `lv_${lv.id}`;
-    const isNext = open && st === 0 && !highlighted;
-    if (isNext) highlighted = true;
-    if (open) handlers[id] = () => startRush({ level: lv.id });
+  const nextShift = nextShiftNumber();
+  const pageStart = Math.max(1, Math.floor(((requestedPage || nextShift) - 1) / 10) * 10 + 1);
+  const pageEnd = pageStart + 9;
+  const endlessUnlocked = isEndlessUnlocked();
+  const cards = Array.from({ length: 10 }, (_, index) => pageStart + index).map((shiftNo) => {
+    const authored = shiftNo <= LEVELS.length;
+    const lv = authored ? LEVELS.find((item) => item.id === shiftNo) : generateEndlessShift(shiftNo);
+    const record = authored ? null : save.endless[String(shiftNo)];
+    const st = authored ? levelStars(shiftNo) : (record?.stars || 0);
+    const best = authored ? levelBest(shiftNo) : (record?.best || 0);
+    const open = authored ? isLevelUnlocked(shiftNo) : endlessUnlocked && shiftNo <= nextShift;
+    const isNext = open && shiftNo === nextShift;
+    const id = `shift_${shiftNo}`;
+    if (open) handlers[id] = () => startRush(authored ? { level: shiftNo } : { shiftNo });
     const mods = open ? levelMods(lv).map((m) => `<span class="mod">${m.icon} ${m.name}</span>`).join('') : '';
+    const lockedText = authored
+      ? 'Earn a star on the previous shift to unlock.'
+      : endlessUnlocked ? `Clear shift ${shiftNo - 1} to unlock.` : 'Earn a star on every venue to unlock.';
+    const detail = open
+      ? `📍 ${venueName(lv.id)} · ${lv.challengeName ? `${lv.challengeName} · ` : ''}${lv.tagline}`
+      : lockedText;
     return `<button class="lvl-card${isNext ? ' next' : ''}" id="${id}"${open ? '' : ' disabled'}>
-      <b><i>${lv.id}</i>${lv.name}</b>
-      <span class="tag">${open ? `📍 ${venueName(lv.id)} · ${lv.tagline}` : 'Earn a star on the previous shift to unlock.'}</span>
+      <b><i>${shiftNo}</i>${lv.name}</b>
+      <span class="tag">${detail}</span>
       <div class="mods">${mods}</div>
       <div class="meta"><span class="st">${[1, 2, 3].map((i) => `<span class="${i <= st ? 'on' : ''}">★</span>`).join('')}</span>
-      <span>${open ? (levelBest(lv.id) ? `Best score ${levelBest(lv.id)}` : lv.secs + 's') : '🔒'}</span></div></button>`;
+      <span>${open ? (best ? `Best score ${best}` : `${lv.secs}s`) : '🔒'}</span></div></button>`;
   }).join('');
-  const endlessUnlocked = isEndlessUnlocked();
-  const endlessNo = nextShiftNumber();
-  if (endlessUnlocked) handlers.endlessCareer = () => startRush({ shiftNo: endlessNo });
-  const endlessCard = `<button class="lvl-card${endlessUnlocked ? (endlessNo === nextShiftNumber() ? ' next' : '') : ''}" id="endlessCareer"${endlessUnlocked ? '' : ' disabled'}>
-    <b><i>∞</i>Endless Service</b>
-    <span class="tag">${endlessUnlocked ? `Shift ${endlessNo} · Generated venue and challenge` : 'Earn a star on every venue to unlock unlimited shifts.'}</span>
-    <div class="mods"><span class="mod">♾️ Rotating venues</span><span class="mod">🎲 New shift rules</span></div>
-    <div class="meta"><span class="st">∞</span><span>${endlessUnlocked ? `Farthest shift ${save.career.bestShift || '—'}` : '🔒'}</span></div></button>`;
+  if (pageStart > 1) handlers.shiftsPrev = () => showLevelSelect(pageStart - 10);
+  handlers.shiftsNext = () => showLevelSelect(pageStart + 10);
   showCard(`
-    <div class="hero-eyebrow">CAMPAIGN + ENDLESS · ★ ${totalStars()} / ${LEVELS.length * 3}</div>
+    <div class="hero-eyebrow">SHIFT PROGRESS · ★ ${totalStars()} / ${LEVELS.length * 3}</div>
     <h1 style="font-size:clamp(34px,6vw,50px)">Pick a <em>shift.</em></h1>
-    <p style="font-size:16px">Beat the rival to earn stars. Clear every venue to unlock an endless sequence of generated shifts.</p>
-    <div class="levels">${cards}${endlessCard}</div>
+    <p style="font-size:16px">Choose a shift. Earn a star to unlock the next one. New generated shifts continue beyond the first ten.</p>
+    <div class="levels">${cards}</div>
+    <nav class="shift-pages" aria-label="Shift pages">
+      ${pageStart > 1 ? '<button class="shift-page-btn" id="shiftsPrev">← Previous 10</button>' : '<span class="shift-page-spacer"></span>'}
+      <span class="shift-page-label">Shifts ${pageStart}–${pageEnd}</span>
+      <button class="shift-page-btn" id="shiftsNext">Next 10 →</button>
+    </nav>
     <button class="play ghost" id="lvBack">Back</button>`, handlers);
 }

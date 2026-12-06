@@ -3,8 +3,9 @@
 // Tall pieces (towers, mountains) only show on tall / portrait screens,
 // because the camera looks down at the lot; the low strip behind the top row, the lot surface and the lighting carry the look everywhere.
 import * as THREE from 'three';
+import { mergeGeometries } from './assets/utils/BufferGeometryUtils.js';
 import { CONE_ALLEY_ROAD, DOOR } from './config.js';
-import { loader, renderer, scene } from './core.js';
+import { camera, loader, renderer, scene } from './core.js';
 import { addTextTexture, mat, rig, shell, surf } from './world.js';
 
 /* ---------- theme table ---------- */
@@ -68,6 +69,132 @@ const M = (color, rough = 0.7, metal = 0, ex) => {
 const E = (color, i = 1.4) => M(color, 0.4, 0, { emissive: color, emissiveIntensity: i });
 
 const put = (o, x, y, z) => { o.position.set(x, y, z); root.add(o); return o; };
+
+// Venue art is static apart from explicitly marked animated props. Merge compatible
+// primitives by material and vertex attributes; this also folds long rows of trim,
+// bollards and architectural detail into a small number of draws.
+function batchStaticMeshes(group) {
+  group.updateMatrixWorld(true);
+  const batches = new Map();
+  group.traverse((o) => {
+    if (!o.isMesh || Array.isArray(o.material)) return;
+    for (let parent = o; parent && parent !== group; parent = parent.parent) {
+      if (parent.userData.staticBatchExclude) return;
+    }
+    const type = o.geometry?.type;
+    if (!['BoxGeometry', 'CylinderGeometry', 'SphereGeometry', 'ConeGeometry', 'PlaneGeometry', 'TorusGeometry', 'RingGeometry', 'CircleGeometry', 'IcosahedronGeometry', 'ShapeGeometry'].includes(type)) return;
+    const sourceMaterial = o.material;
+    const bakeColor = !!sourceMaterial.color && !sourceMaterial.vertexColors && !o.geometry.attributes.color;
+    const materialKey = bakeColor
+      ? [sourceMaterial.type, sourceMaterial.map?.uuid, sourceMaterial.alphaMap?.uuid,
+        sourceMaterial.normalMap?.uuid, sourceMaterial.roughnessMap?.uuid, sourceMaterial.metalnessMap?.uuid,
+        sourceMaterial.emissiveMap?.uuid, sourceMaterial.emissive?.getHexString(), sourceMaterial.emissiveIntensity,
+        sourceMaterial.roughness, sourceMaterial.metalness, sourceMaterial.transparent, sourceMaterial.opacity,
+        sourceMaterial.depthWrite, sourceMaterial.side, sourceMaterial.blending, sourceMaterial.toneMapped].join('|')
+      : sourceMaterial.uuid;
+    // Normalize standard attributes below so compatible primitive shapes share
+    // one static batch instead of fragmenting by geometry attribute layout.
+    const key = `${materialKey}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${bakeColor ? 1 : 0}`;
+    let batch = batches.get(key);
+    if (!batch) {
+      batch = { material: sourceMaterial, bakeColor, castShadow: o.castShadow, receiveShadow: o.receiveShadow, sources: [], geometries: [] };
+      batches.set(key, batch);
+    }
+    const geometry = o.geometry.clone();
+    geometry.clearGroups();
+    geometry.applyMatrix4(o.matrixWorld);
+    if (!geometry.getAttribute('uv')) {
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute('position').count * 2), 2));
+    }
+    if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
+    if (batch.bakeColor) {
+      const color = sourceMaterial.color;
+      const colors = new Float32Array(geometry.attributes.position.count * 3);
+      for (let i = 0; i < geometry.attributes.position.count; i++) {
+        colors[i * 3] = color.r; colors[i * 3 + 1] = color.g; colors[i * 3 + 2] = color.b;
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
+    batch.sources.push(o);
+    batch.geometries.push(geometry);
+  });
+
+  for (const batch of batches.values()) {
+    if (batch.geometries.length < 2) {
+      batch.geometries.forEach((geometry) => geometry.dispose());
+      continue;
+    }
+    const geometry = mergeGeometries(batch.geometries, false);
+    batch.geometries.forEach((source) => source.dispose());
+    if (!geometry) continue;
+    for (const source of batch.sources) {
+      source.parent.remove(source);
+      source.geometry.dispose();
+    }
+    const material = batch.bakeColor ? batch.material.clone() : batch.material;
+    if (batch.bakeColor) {
+      material.color.set(0xffffff);
+      material.vertexColors = true;
+      material.needsUpdate = true;
+    }
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = 'venue-static-mesh-batch';
+    mesh.userData.drawCategory = 'venue';
+    mesh.castShadow = batch.castShadow;
+    mesh.receiveShadow = batch.receiveShadow;
+    mesh.raycast = () => {};
+    group.add(mesh);
+  }
+}
+
+// Static glow sprites otherwise cost one transparent draw per lamp. Old Town has
+// a long string of them, so instance those sprites by opacity while preserving tint.
+function batchStaticGlows(group) {
+  group.updateMatrixWorld(true);
+  const batches = new Map();
+  group.traverse((o) => {
+    if (!o.isSprite || !o.material?.map) return;
+    const opacityKey = Math.round(o.material.opacity * 100);
+    let batch = batches.get(opacityKey);
+    if (!batch) {
+      batch = { opacity: o.material.opacity, sources: [] };
+      batches.set(opacityKey, batch);
+    }
+    batch.sources.push(o);
+  });
+
+  const plane = new THREE.PlaneGeometry(1, 1);
+  for (const batch of batches.values()) {
+    if (batch.sources.length < 2) continue;
+    const material = new THREE.MeshBasicMaterial({
+      map: batch.sources[0].material.map,
+      transparent: true,
+      opacity: batch.opacity,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+    });
+    const instances = new THREE.InstancedMesh(plane, material, batch.sources.length);
+    instances.name = 'old-town-static-glow-batch';
+    instances.raycast = () => {};
+    const transform = new THREE.Object3D();
+    batch.sources.forEach((sprite, index) => {
+      transform.position.copy(sprite.position);
+      transform.quaternion.copy(camera.quaternion);
+      transform.scale.copy(sprite.scale);
+      transform.updateMatrix();
+      instances.setMatrixAt(index, transform.matrix);
+      instances.setColorAt(index, sprite.material.color);
+      sprite.parent.remove(sprite);
+      sprite.material.dispose();
+    });
+    instances.instanceMatrix.needsUpdate = true;
+    if (instances.instanceColor) instances.instanceColor.needsUpdate = true;
+    instances.computeBoundingSphere();
+    group.add(instances);
+  }
+}
 
 function box(x, y, z, w, h, d, mt, shadow = true) {
   const o = put(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mt), x, y, z);
@@ -139,7 +266,8 @@ function commercialBuilding(name, x, z, targetHeight, rotation = 0) {
     model.rotation.y = rotation;
     model.traverse((o) => {
       if (o.isMesh) {
-        o.castShadow = true;
+        // Venue architecture is fixed; reserve moving shadows for cars and people.
+        o.castShadow = false;
         o.receiveShadow = true;
       }
       o.raycast = () => {};
@@ -497,6 +625,38 @@ function airport() {
   for (let x = -13; x <= 13; x += 4.33) cyl(x, 2.35, -8.1, 0.14, 0.14, 4.7, M(0xb8c2cc, 0.3, 0.7), 8);
   sign(0, 5.35, -8.0, 7, 1.1, 'DEPARTURES', '#ffd34a', '#0f2a3d', '#ffd34a');
   entrance(-10.08);
+
+  // Airport amenities stay on the outer pedestrian aprons, outside the bays and vehicle lanes.
+  const wayfinding = M(0x183b55, 0.42, 0.35, { emissive: 0x102638, emissiveIntensity: 0.3 });
+  const aluminum = M(0x71808a, 0.38, 0.72);
+  const seat = M(0x344f5e, 0.52, 0.38);
+  for (const side of [-1, 1]) {
+    const sx = side * 17.3;
+    // Freestanding gate signs on the outer sidewalk.
+    box(sx, 0.76, -4.65, 0.12, 1.52, 0.12, aluminum);
+    box(sx, 1.58, -4.65, 1.72, 0.82, 0.16, wayfinding);
+    box(sx, 1.98, -4.55, 1.54, 0.035, 0.035, M(0xffd34a, 0.4, 0.1, { emissive: 0xb17a18, emissiveIntensity: 0.4 }), false);
+    sign(sx, 1.62, -4.54, 1.45, 0.47, side < 0 ? 'GATE A' : 'GATE B', '#f3f8fb', '#183b55', '#d1a947');
+
+    // A compact terminal bench sits beyond the curb; its footprint does not intrude into the lot.
+    const bx = side * 17.25, bz = 2.9;
+    box(bx, 0.53, bz, 1.85, 0.14, 0.56, seat);
+    box(bx, 0.98, bz + 0.23, 1.85, 0.76, 0.12, seat);
+    for (const dx of [-0.68, 0.68]) {
+      box(bx + dx, 0.29, bz, 0.12, 0.5, 0.48, aluminum);
+      box(bx + dx, 0.76, bz + 0.2, 0.12, 0.72, 0.1, aluminum);
+    }
+
+    // Small parked baggage trolley adds airport detail while remaining on the sidewalk apron.
+    const tx = side * 18.95, tz = -4.45;
+    box(tx, 0.56, tz, 0.9, 0.09, 0.68, aluminum);
+    for (const dx of [-0.34, 0.34]) {
+      cyl(tx + dx, 0.22, tz + 0.27, 0.18, 0.18, 0.08, M(0x27313a, 0.76), 12).rotation.x = Math.PI / 2;
+      cyl(tx + dx, 0.22, tz - 0.27, 0.18, 0.18, 0.08, M(0x27313a, 0.76), 12).rotation.x = Math.PI / 2;
+    }
+    box(tx, 0.92, tz - 0.28, 0.78, 0.62, 0.08, M(0x7c8990, 0.72, 0.18));
+  }
+
   cyl(-12.5, 5.5, -15, 0.9, 1.2, 11, M(0xdde3e8, 0.5));   // control tower and jet: visible on tall screens
   box(-12.5, 11.4, -15, 3, 1.5, 3, M(0x6fa8c8, 0.2, 0.6, { emissive: 0x335a70, emissiveIntensity: 0.5 }));
   const jet = new THREE.Group();
@@ -643,6 +803,11 @@ function oldTown() {
 
   for (let i = 0; i < 24; i++) glow(-14 + i * 1.2, 4.0 - 0.4 * Math.sin(i / 23 * Math.PI * 3), -9.05, 0.8, 0xffd27a, 0.72);
   for (const lx of [-14.6, -4, 4.5, 14.6]) lamp(lx, -8.2, 3.2, 0xffc477, 2.8);
+  // Venue dressing is fixed in place and lit by the scene; exclude it from the
+  // dynamic shadow pass, which should only track cars and people during play.
+  root.traverse((object) => { if (object.isMesh) object.castShadow = false; });
+  batchStaticMeshes(root);
+  batchStaticGlows(root);
 }
 
 function gala() {
@@ -700,6 +865,7 @@ function gala() {
     o.raycast = () => {};
     put(o, bx, 0.2, -9);
     o.userData.base = base;
+    o.userData.staticBatchExclude = true;
     beams.push(o);
   }
   tick = () => beams.forEach((b, i) => { b.rotation.z = b.userData.base + Math.sin(T * 0.7 + i * 2) * 0.28; b.rotation.x = Math.sin(T * 0.5 + i) * 0.15; });
@@ -900,6 +1066,7 @@ export function applyVenue(id = 1) {
   a.needsUpdate = true;
   shell.visible = !!v.shell;
   root = new THREE.Group();
+  root.userData.drawCategory = 'venue';
   scene.add(root);
   if (gTex) gTex.dispose();
   gTex = glowTexture();
@@ -907,6 +1074,15 @@ export function applyVenue(id = 1) {
   DOOR.z = -9.08;   // the hotel's door; the other venues' entrance() moves it
   if (key === 1) nocturneSideDressing();
   if (BUILD[key]) BUILD[key]();
+
+  // Most venue dressing is static. Merge compatible boxes and glow sprites once
+  // at venue creation, rather than submitting a draw for each small decoration.
+  // Animated beams are meshes with non-box geometry; fireworks are added later.
+  root.traverse((object) => {
+    if (object.isMesh) object.castShadow = false;
+  });
+  batchStaticMeshes(root);
+  batchStaticGlows(root);
 }
 
 // Per-frame animation for the current venue (neon flicker, searchlights, fireworks). Called while a shift runs.

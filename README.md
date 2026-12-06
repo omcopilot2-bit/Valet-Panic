@@ -165,6 +165,12 @@ Flat ES modules; no production bundler or root npm scripts are configured. Serve
 
 `node --import ./tests/sim/register.mjs tests/rival-drive.mjs` checks that the rival faces its route directly and takes the short turn across the angle boundary.
 
+`node --import ./tests/sim/register.mjs tests/sim/car-colors.mjs` checks that generated cars use a varied, balanced mix of unlocked paints.
+
+`node --import ./tests/sim/register.mjs tests/sim/pickup-guest-facing.mjs` checks that pickup guests face the hand-off ring while waving across the venue levels.
+
+`node --import ./tests/sim/register.mjs tests/sim/tutorial-level.mjs` checks that How to Play uses the Cone Alley level with its cones and guided tutorial.
+
 `tests/sim` is a headless liveness test: it runs the real Shifts logic (arrivals, calls, the rival, closing time) on stand-in graphics, for every shift, with an idle player, a player who parks one car and leaves, a slow player and a fast bot, and fails if a shift stops making progress or the bay/car bookkeeping goes wrong. Install its declared test dependency and run it after changing shift logic:
 ```
 cd tests/sim && npm install

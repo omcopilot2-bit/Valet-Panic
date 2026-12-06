@@ -6,8 +6,8 @@ import { keyName } from './keymap.js';
 import { $, audio, camera, canvas, pointer, raycaster, ui } from './core.js';
 import { bindTitle, setPaused } from './menus.js';
 import * as platform from './platform.js';
-import { petThePet, tapPetAt } from './people.js';
-import { honk } from './shifts-world.js';
+import { activePet, petThePet, tapPetAt } from './people.js';
+import { honk, releaseHorn } from './shifts-world.js';
 import { startRush, withAd } from './shifts.js';
 import { cars, G, keys, layout, rush, touchInput } from './state.js';
 
@@ -77,6 +77,27 @@ export function updateMobileControls() {
     if (control.dataset.state === 'walking') resetWalk();
     if (control.dataset.state === 'driving') { resetSteering(); resetPedals(); }
     control.dataset.state = state;
+  }
+  const actionButton = $('#honkBtn');
+  if (actionButton) {
+    const companion = state === 'walking' && G.mode === 'rush' ? activePet() : null;
+    const callingCompanion = Boolean(companion);
+    const actionUnavailable = state === 'walking' && G.mode === 'rush' && !callingCompanion;
+    const actionMode = callingCompanion ? `companion:${companion.id}` : actionUnavailable ? 'none' : 'horn';
+    actionButton.hidden = actionUnavailable;
+    if (actionButton.dataset.actionMode !== actionMode) {
+      actionButton.dataset.actionMode = actionMode;
+      const hornIcon = actionButton.querySelector('img');
+      const companionIcon = actionButton.querySelector('.mobile-companion-icon');
+      if (hornIcon) hornIcon.hidden = callingCompanion || actionUnavailable;
+      if (companionIcon) {
+        companionIcon.hidden = !callingCompanion;
+        companionIcon.textContent = companion?.icon || '🐾';
+      }
+      actionButton.classList.toggle('companion-call', callingCompanion);
+      actionButton.title = callingCompanion ? `Call ${companion.name}` : actionUnavailable ? '' : 'Hold to honk';
+      actionButton.setAttribute('aria-label', callingCompanion ? `Call ${companion.name}` : actionUnavailable ? '' : 'Honk');
+    }
   }
   control.classList.toggle('has-action', state !== 'hidden' && canUseAction());
 }
@@ -158,12 +179,14 @@ export function addControls() {
   });
   window.addEventListener('keyup', (e) => {
     if (e.key === 'Meta') keys.clear();   // macOS swallows the keyup of letters while Cmd is held: never leave a key stuck
+    if (keyName(e) === 'h') releaseHorn();
     keys.delete(keyName(e));
     down.delete(e.code);
     heldAtEnd.delete(e.code);
   });
   window.addEventListener('blur', () => {
     keys.clear();
+    releaseHorn();
     resetWalk();
     resetSteering();
     resetPedals();
@@ -322,7 +345,29 @@ export function addControls() {
   bindSteerButton('#steerLeftBtn', 'left');
   bindSteerButton('#steerRightBtn', 'right');
   bindSteerButton('#parkBtn', 'park');
-  bindSteerButton('#honkBtn', 'honk');
+  const actionButton = $('#honkBtn');
+  if (actionButton) {
+    let actionPointer = null, actionIsCompanionCall = false;
+    const releaseAction = (e) => {
+      if (actionPointer !== e.pointerId) return;
+      actionPointer = null;
+      actionButton.classList.remove('is-held');
+      if (!actionIsCompanionCall) releaseHorn();
+    };
+    actionButton.addEventListener('pointerdown', (e) => {
+      const state = mobileControls.dataset.state;
+      if (state !== 'driving' && state !== 'walking') return;
+      e.preventDefault();
+      actionPointer = e.pointerId;
+      actionButton.setPointerCapture(e.pointerId);
+      actionIsCompanionCall = state === 'walking' && G.mode === 'rush' && Boolean(activePet());
+      if (state === 'walking' && G.mode === 'rush' && !actionIsCompanionCall) return;
+      actionButton.classList.add('is-held');
+      if (actionIsCompanionCall) petThePet();
+      else honk();
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((event) => actionButton.addEventListener(event, releaseAction));
+  }
 
   bindTitle();
 

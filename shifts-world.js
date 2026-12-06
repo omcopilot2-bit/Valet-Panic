@@ -10,7 +10,7 @@ import { equippedItem } from './progress.js';
 import { addTime, cars, G, hooks, keys, rush, slots } from './state.js';
 import { customExitRoute, SIDE_R } from './routes.js';
 import { applyVenue, updateVenue, venueName } from './venues.js';
-import { mat } from './world.js';
+import { mat, syncBayVisuals } from './world.js';
 
 // A short random event: a wedding party or a VIP convoy.
 export function fireEvent() {
@@ -27,10 +27,11 @@ export function fireEvent() {
 }
 
 // H: honk. A tap of the horn makes the bellhop pause for a moment.
+let playerHornPressed = false;
 export function honk() {
-  if (!G.running || G.paused || rush.picking || G.mode !== 'rush' || !G.activeCar || rush.hornCd > 0) return;
-  rush.hornCd = 0.7;
-  audio.play('honk', 0, equippedItem('horn', HORNS).id);
+  if (playerHornPressed || !G.running || G.paused || rush.picking || G.mode !== 'rush' || !G.activeCar) return;
+  playerHornPressed = true;
+  audio.startHorn(equippedItem('horn', HORNS).id);
   // ...and a honk also startles the rival if he is running nearby.
   const rv = rush.rival;
   if (rv && rv.state === 'walk' && rv.stun <= 0 && Math.hypot(rv.x - G.activeCar.x, rv.z - G.activeCar.z) < 6) {
@@ -38,6 +39,11 @@ export function honk() {
     const s = worldToScreen(rv.x, rv.z, 1.8);
     popScore('Beep! The rival freezes', s.x, s.y, '#6cc8ff');
   }
+}
+
+export function releaseHorn() {
+  playerHornPressed = false;
+  audio.stopHorn();
 }
 
 // Squeezing past a cone with a hair to spare slows time for a moment.
@@ -283,9 +289,11 @@ function clearLevelProps() {
 export function applyLevelLayout(lv) {
   clearLevelProps();
   applyVenue(lv ? lv.id : 1);   // every shift is set in its own venue (null = the Nocturne Hotel)
-  // Opera moves both rings further down the lot, clear of the bays; every other venue keeps the default spots.
-  DROPOFF.z = lv && lv.id === 5 ? 7.0 : 5.9;
-  HANDOFF.z = lv && lv.id === 5 ? 6.6 : 5.4;
+  // Opera uses the front apron; Departures uses the side curbs, clear of the marked parking bays.
+  DROPOFF.x = lv && lv.id === 6 ? -12.9 : -10.4;
+  HANDOFF.x = lv && lv.id === 6 ? 12.9 : 10.4;
+  DROPOFF.z = lv && lv.id === 5 ? 7.0 : lv && lv.id === 6 ? 0.0 : 5.9;
+  HANDOFF.z = lv && lv.id === 5 ? 6.6 : lv && lv.id === 6 ? 0.0 : 5.4;
   dropoff.group.position.set(DROPOFF.x, 0, DROPOFF.z);
   handoff.group.position.set(HANDOFF.x, 0, HANDOFF.z);
   if (!lv) return;
@@ -316,7 +324,9 @@ export function applyLevelLayout(lv) {
     s.exitRoute = pilotLayout ? customExitRoute(s) : undefined;
     if (s.group) { s.group.position.set(s.x, 0, s.z); s.group.rotation.y = s.yaw; }
   });
+  syncBayVisuals(slots);
   levelProps = new THREE.Group();
+  levelProps.userData.drawCategory = 'level-props';
   scene.add(levelProps);
 
   if (lv.id === 3) {

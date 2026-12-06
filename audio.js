@@ -7,9 +7,10 @@
 // While driving, the three loops are crossfaded and pitched with RPM, so every car has its own firing
 // order, tone and character. No sample files are needed for engines.
 
-const SAMPLE_DIR = './assets/sounds/';
+const SAMPLE_DIR = new URL('./assets/sounds/', import.meta.url);
 const SAMPLE_FILES = {
-  horn: 'horn.ogg',
+  horn: 'horn.ogg', // Classic horn sample (Ogg Vorbis).
+  beepBeepHorn: 'horn%20beep-beep.ogg',
   bumpHeavy: 'bump_heavy.ogg',
   bumpLight: 'bump_light.ogg',
   door: 'door.ogg',
@@ -222,6 +223,8 @@ export function createAudio(initiallyOn = true) {
   let ctx = null;
   let master = null;
   let masterComp = null;
+  let engineBodyFilter = null;
+  let enginePresenceFilter = null;
   let engineFilter = null;
   let engineGain = null;   // shared output level for whichever engine is active
   let engineShiftGain = null;
@@ -230,6 +233,8 @@ export function createAudio(initiallyOn = true) {
   let turboGain = null;
   let on = initiallyOn;
   const buffers = {};
+  let classicHornGain = 1;
+  let heldHorn = null;
   const realEngines = {};  // model -> [{ buf, rpm }] decoded from ENGINE_SAMPLES
   let loading = false;
   let engineModel = null;
@@ -245,11 +250,24 @@ export function createAudio(initiallyOn = true) {
     loading = true;
     await Promise.all(Object.entries(SAMPLE_FILES).map(async ([key, file]) => {
       try {
-        const res = await fetch(SAMPLE_DIR + file);
+        const res = await fetch(new URL(file, SAMPLE_DIR), key === 'horn' ? { cache: 'no-cache' } : undefined);
         if (!res.ok) throw new Error(res.status);
         const data = await res.arrayBuffer();
-        buffers[key] = await ctx.decodeAudioData(data);
-      } catch (e) { /* keep the synth fallback for this sound */ }
+        const decoded = await ctx.decodeAudioData(data);
+        if (key === 'horn') {
+          let peak = 0;
+          for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
+            const samples = decoded.getChannelData(channel);
+            for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+          }
+          if (peak < 0.012) throw new Error(`Classic horn OGG is silent or too quiet (peak ${peak.toFixed(4)}).`);
+          // Normalize the replacement OGG so its level matches the other horn options.
+          classicHornGain = Math.min(12, 0.72 / peak);
+        }
+        buffers[key] = decoded;
+      } catch (e) {
+        if (key === 'horn') console.warn('Classic horn sample failed to load; using the synthesized fallback.', e);
+      }
     }));
     // Load the recorded engine layers; any car that loads at least one replaces its synth fallback.
     const fetched = {};   // one download/decode per distinct file, shared by every car that uses it
@@ -318,7 +336,7 @@ export function createAudio(initiallyOn = true) {
     const v = getVoice(key);
     const out = ctx.createGain();
     out.gain.value = 0;
-    out.connect(engineFilter);
+    out.connect(engineBodyFilter);
     const layers = v.bufs.map((buf) => {
       const s = ctx.createBufferSource();
       const g = ctx.createGain();
@@ -358,7 +376,18 @@ export function createAudio(initiallyOn = true) {
       masterComp.release.value = 0.16;
       master.connect(masterComp).connect(ctx.destination);
 
-      // engine chain: voice -> filter -> level -> shift cut -> master
+      // Trim low-end rumble and add presence so engines remain clear on small speakers.
+      engineBodyFilter = ctx.createBiquadFilter();
+      engineBodyFilter.type = 'lowshelf';
+      engineBodyFilter.frequency.value = 240;
+      engineBodyFilter.gain.value = -5;
+      enginePresenceFilter = ctx.createBiquadFilter();
+      enginePresenceFilter.type = 'peaking';
+      enginePresenceFilter.frequency.value = 1800;
+      enginePresenceFilter.Q.value = 0.8;
+      enginePresenceFilter.gain.value = 3;
+
+      // engine chain: voice -> tone balance -> filter -> level -> shift cut -> master
       engineFilter = ctx.createBiquadFilter();
       engineFilter.type = 'lowpass';
       engineFilter.Q.value = 0.7;
@@ -367,6 +396,7 @@ export function createAudio(initiallyOn = true) {
       engineGain.gain.value = 0;
       engineShiftGain = ctx.createGain();
       engineShiftGain.gain.value = 1;
+      engineBodyFilter.connect(enginePresenceFilter).connect(engineFilter);
       engineFilter.connect(engineGain).connect(engineShiftGain).connect(master);
 
       // road / tyre noise, scales with speed
@@ -429,6 +459,68 @@ export function createAudio(initiallyOn = true) {
     src.connect(g).connect(master);
     src.start(ctx.currentTime + delay);
     return true;
+  }
+
+  function stopHorn() {
+    const horn = heldHorn;
+    heldHorn = null;
+    if (!horn || !ctx) return;
+    const t = ctx.currentTime;
+    horn.gain.gain.cancelScheduledValues(t);
+    const attackProgress = Math.max(0.08, Math.min(1, (t - horn.startedAt) / 0.012));
+    horn.gain.gain.setValueAtTime(Math.max(0.0001, horn.level * attackProgress), t);
+    horn.gain.gain.linearRampToValueAtTime(0.0001, t + 0.045);
+    for (const source of horn.sources) {
+      try { source.stop(t + 0.055); } catch (e) { /* source already ended */ }
+    }
+  }
+
+  function startHorn(style = 'classic') {
+    ensure();
+    stopHorn();
+    if (!ctx || !on) return;
+
+    const t = ctx.currentTime;
+    const gain = ctx.createGain();
+    const sources = [];
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.connect(master);
+
+    const sampleKey = style === 'beep' ? 'beepBeepHorn' : style === 'classic' ? 'horn' : null;
+    const buffer = sampleKey && buffers[sampleKey];
+    if (buffer) {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.value = jitter(1, 0.04);
+      gain.gain.linearRampToValueAtTime(style === 'classic' ? classicHornGain : 0.8, t + 0.012);
+      source.connect(gain);
+      source.start(t);
+      sources.push(source);
+    } else {
+      gain.gain.linearRampToValueAtTime(1, t + 0.012);
+      const addTone = (type, frequency, level) => {
+        const source = ctx.createOscillator();
+        const toneGain = ctx.createGain();
+        source.type = type;
+        source.frequency.value = frequency;
+        toneGain.gain.value = level;
+        source.connect(toneGain).connect(gain);
+        source.start(t);
+        sources.push(source);
+      };
+      if (style === 'trumpet') {
+        addTone('sawtooth', 392, 0.2);
+        addTone('sawtooth', 494, 0.16);
+        addTone('sawtooth', 587, 0.12);
+      } else if (style === 'beep') {
+        addTone('square', 440, 0.22);
+        addTone('square', 554, 0.18);
+      } else {
+        addTone('sawtooth', 330, 0.28);
+        addTone('sawtooth', 440, 0.2);
+      }
+    }
+    heldHorn = { gain, sources, startedAt: t, level: buffer ? (style === 'classic' ? classicHornGain : 0.8) : 1 };
   }
 
   // Turbo blow-off: short filtered-noise "pssh" on upshift
@@ -545,6 +637,8 @@ export function createAudio(initiallyOn = true) {
 
   return {
     ensure,
+    startHorn,
+    stopHorn,
     // Music: start() after a user gesture, set() every frame-ish, stop() to fade out.
     musicStart() {
       ensure();
@@ -651,12 +745,18 @@ export function createAudio(initiallyOn = true) {
       lastEngineSpeed = speed;
     },
     play(kind, n = 0, style = 'classic') {
+      ensure();
       switch (kind) {
         case 'honk':
-          if (style === 'beep') { blip('square', 440, 440, 0.03, 0.12); return blip('square', 554, 554, 0.03, 0.16, 0.16); }
+          if (style === 'beep') {
+            if (sample('beepBeepHorn', 0.5, jitter(1, 0.04))) return;
+            blip('square', 440, 440, 0.03, 0.12);
+            return blip('square', 554, 554, 0.03, 0.16, 0.16);
+          }
           if (style === 'trumpet') { blip('sawtooth', 392, 392, 0.04, 0.4); blip('sawtooth', 494, 494, 0.035, 0.4, 0.02); return blip('sawtooth', 587, 587, 0.03, 0.45, 0.04); }
-          if (sample('horn', 0.5, jitter(1, 0.04))) return;
-          return blip('square', 330, 330, 0.03, 0.25);
+          if (sample('horn', classicHornGain, jitter(1, 0.04))) return;
+          blip('sawtooth', 330, 300, 0.24, 0.34);
+          return blip('sawtooth', 440, 400, 0.2, 0.34, 0.02);
         case 'bump':
           if (sample(Math.random() < 0.5 ? 'bumpHeavy' : 'bumpLight', 0.7, jitter(1, 0.1))) return;
           return blip('triangle', 120, 50, 0.08, 0.2);

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { buildPlan, clearanceFn, routeAround, stepDrive } from './autodrive.js';
 import { CAR_BODY_OFFSETS, CAR_BODY_RADIUS, carPathBlocked, carPathHitsCircle, circleVsCollider, circleVsParkingBox, separationNormal } from './collision.js';
 import { angleDifference, BOUNDS, PARKED_HALF, reduceMotion } from './config.js';
-import { audio, gripOf, parkRadius, parkSpeed, parkYaw, toast } from './core.js';
+import { audio, gripOf, parkRadius, parkSpeed, parkYaw } from './core.js';
 import { puff } from './fx.js';
 import { otherPeople } from './people.js';
 import { rushBump } from './shifts.js';
@@ -13,18 +13,6 @@ import { setCarFrontSteer } from './car-visuals.js';
 export function angleToBay(car) {
   return angleDifference(car.yaw, parkYaw(car.slot));
 }
-
-export function hornTick(car, dt) {
-  car.honk -= dt;
-  if (car.honk <= 0 && car.speed > 0.4) {
-    car.honk = 2.2 + Math.random() * 2;
-    car.yaw += (Math.random() - 0.5) * 0.7;
-    if (!reduceMotion) G.shake = 0.5;
-    audio.play('honk');
-    toast('📯 HONK! It startles you.');
-  }
-}
-
 
 // Where a car that is leaving the lot drives: a venue's own exit route, or out of its bay and along its exit lane to the right.
 // A nose-in car backs out and keeps reversing along the lane, so its nose swings round to face the exit and it drives off forwards.
@@ -169,7 +157,7 @@ export function drive(car, dt) {
   car.propGhostT = Math.max(0, (car.propGhostT || 0) - dt);
   const beforeMoveX = car.x, beforeMoveZ = car.z;
   const nitro = G.mode === 'rush' && rush.nitro > 0;
-  const vmax = (nitro ? 6.2 : 4.4) * (car.special === 'vintage' ? 0.8 : 1);
+  const vmax = (nitro ? 6.5 : 4.7) * (car.special === 'vintage' ? 0.8 : 1);
 
   const fw0 = car.vx * fX + car.vz * fZ;
   const brakeRequested = touchInput.brake;

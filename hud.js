@@ -15,6 +15,7 @@ function carsStillHere() {
 const TUTORIAL_TEXT = {
   key: ['TUTORIAL 1/4 · GET THE CAR', 'Run to the 🔑 car', () => `${layout.move} / arrows move you. Run up to the car and you hop in (or press E).`],
   park: ['TUTORIAL 2/4 · PARK IT', null, 'W drives, S reverses, A / D steers. Roll slowly into the glowing ring and it parks itself.'],
+  transition: ['NICE PARKING', 'Get ready…', 'Step out and head back to the middle of the lot. Your next task is coming up.'],
   call: ['TUTORIAL 3/4 · A GUEST IS LEAVING', 'Run to the 🔔 car', 'Run up to it to get in, then back out of the bay with S.'],
   deliver: ['TUTORIAL 4/4 · HAND IT OVER', 'Green PICK-UP ring →', 'Drive in and stop (or press Space). Quick hand-offs pay more.'],
   done: ['TUTORIAL COMPLETE', 'Nice work!', 'Now the real clock starts. Perks, combos and crowds ahead.'],
