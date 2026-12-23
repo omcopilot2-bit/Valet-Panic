@@ -1,30 +1,180 @@
+import { bindTricks, renderClub } from './club.js';
 // Entry point: boot sequence, the main update / render loop and quality scaling. The game logic lives in the other modules.
+import { arcadeView } from './camera-framing.js';
+import { debugEnabled, track, tickActive, diagnostics } from './analytics.js';
 import * as THREE from 'three';
 import { preload, seedCars, syncCarShadows } from './cars.js';
 import { parkCar, start, updateClassic, updateHUD } from './classic.js';
-import { LEVELS, reduceMotion } from './config.js';
-import { addFx, audio, camera, canvas, clock, markAllSlots, renderer, scene, toast, worldToScreen } from './core.js';
+import { DROPOFF, HANDOFF, LEVELS, reduceMotion } from './config.js';
+import { addFx, audio, camera, canvas, clock, markAllSlots, renderer, scene, toast, ui, worldToScreen } from './core.js';
 import { animateCars, updateFx } from './fx.js';
 import { addControls, renderSoundButton, updateMobileControls } from './input.js';
-import { addPauseUI, applyCosmetics, setTitleButtons, setTitleLoadError, showLevelSelect, showSceneLab, showTitle, updateBestLine } from './menus.js';
-import { syncFigureShadows, updateFigures } from './people.js';
+import { addPauseUI, applyCosmetics, setTitleButtons, setTitleLoadError, showLevelSelect, showSceneLab, showTitle, refreshDaily, updateBestLine } from './menus.js';
+import { figures, syncFigureShadows, updateFigures } from './people.js';
 import * as platform from './platform.js';
 import { load as loadSave, loadFromPlatform, save } from './progress.js';
 import { offerShiftIntro, updateRushRings } from './shifts-world.js';
 import { endRush, startRush, updateRush } from './shifts.js';
-import { cars, G, rush, slots, tut, tutorial } from './state.js';
+import { cars, G, routeTarget, rush, slots, tut, tutorial } from './state.js';
 import { buildWorld, initLights } from './world.js';
+import { isConstrainedMobile } from './device-profile.js';
 
 const platformExpected = platform.shouldLoadSDK();
 const platformReady = platform.initPlatform();
+if (platformExpected) document.body.dataset.platform = 'crazygames';
 const touchCapable = navigator.maxTouchPoints > 0
   || 'ontouchstart' in window
   || matchMedia('(any-pointer: coarse)').matches;
+const constrainedMobile = isConstrainedMobile(renderer.getContext());
 document.body.dataset.touch = String(touchCapable);
 let saveReady = !platformExpected;
-let assetsReady = false;
-let cameraFocus = { x: 0, z: -1.7 };
-let cameraUsesPortraitFollow = false;
+let assetsReady = false, controlsReady = false, firstFrame = false;
+const lotMap = document.getElementById('lotMap');
+const map = lotMap.getContext('2d');
+// Keep hit areas fixed. Only fade the controls that cover a car or the valet.
+const touchZones = touchCapable ? Array.from(document.querySelectorAll(
+  '#mobileControls button, #walkStick, #steerControl, #tricks button, #tricks > span, #lotMap'
+), el => ({el, rect:null, covered:false, faded:false})) : [];
+let layoutDirty = true;
+if (touchZones.length && window.ResizeObserver) {
+  const observer = new ResizeObserver(() => { layoutDirty = true; });
+  for (const zone of touchZones) observer.observe(zone.el);
+}
+const walkZone = touchZones.find(zone => zone.el.id === 'walkStick');
+const projected = new THREE.Vector3();
+function protectView(actor, goal, w, h) {
+  const controls = document.getElementById('mobileControls');
+  const layout = controls.dataset.state + controls.className + document.body.dataset.steer
+    + document.getElementById('tricks').hidden + lotMap.hidden + document.getElementById('honkBtn').hidden;
+  if (layoutDirty || layout !== lastLayout) {
+    for (const zone of touchZones) zone.rect = zone.el.getBoundingClientRect();
+    lastLayout = layout;
+    layoutDirty = false;
+  }
+  for (const zone of touchZones) zone.covered = false;
+  function cover(x,z,halfX,halfZ,height) {
+    let left=Infinity, right=-Infinity, top=Infinity, bottom=-Infinity;
+    for (let i=0;i<8;i++) {
+      projected.set(x+(i&1?halfX:-halfX),i&2?height:0,z+(i&4?halfZ:-halfZ)).project(camera);
+      const px=(1+projected.x)*w*.5, py=(1-projected.y)*h*.5;
+      left=Math.min(left,px); right=Math.max(right,px);
+      top=Math.min(top,py); bottom=Math.max(bottom,py);
+    }
+    for (const zone of touchZones) {
+      const r=zone.rect, pad=zone.faded?8:3;
+      if (r.width && right+pad>r.left && left-pad<r.right && bottom+pad>r.top && top-pad<r.bottom)
+        zone.covered=true;
+    }
+  }
+  if (goal) cover(goal.x,goal.z,1.85,1.85,1);
+  for (const f of figures) {
+    if (f.poof !== null || (f.role !== 'rival' && f.role !== 'guest')) continue;
+    const p = f.root.position;
+    if (p.z > 0) cover(p.x,p.z,.48,.48,1.9);
+  }
+  if (!G.activeCar) cover(actor.x,actor.z,.5,.5,1.7);
+  for (const car of cars) {
+    if (!car.root.visible || car.root.parent !== scene) continue;
+    const s=Math.abs(Math.sin(car.yaw)), c=Math.abs(Math.cos(car.yaw));
+    const {x,y,z}=car.footprint;
+    cover(car.x,car.z,(x*c+z*s)*.5,(z*c+x*s)*.5,Math.max(1.4,y));
+  }
+  for (const zone of touchZones) {
+    if (zone.faded === zone.covered) continue;
+    zone.faded=zone.covered;
+    zone.el.classList.toggle('clear-view',zone.faded);
+  }
+}
+let lastLayout = '';
+let mapDelay = 0;
+function drawMap(actor, goal, driving) {
+  map.setTransform(9,0,0,9,160,104);
+  map.clearRect(-18,-12,36,24);
+  map.lineWidth = 0.24;
+  map.strokeStyle = '#79949f';
+  map.strokeRect(-15,-9,30,18);
+  for (const bay of slots) {
+    map.save();
+    map.translate(bay.x,bay.z);
+    map.rotate(-(bay.yaw || 0));
+    map.strokeRect(-1.4,-2,2.8,4);
+    map.restore();
+  }
+  for (const other of cars) {
+    if (other === actor || !other.root.visible) continue;
+    map.fillStyle = '#a4bac4';
+    map.fillRect(other.x-0.7,other.z-0.7,1.4,1.4);
+  }
+  if (goal) {
+    map.strokeStyle = actor.delivering ? '#69f1c0' : '#ffc044';
+    map.lineWidth = 0.55;
+    map.beginPath();
+    map.arc(goal.x,goal.z,1.9,0,2*Math.PI);
+    map.stroke();
+  }
+  const rv = rush.rival;
+  if (rv && G.mode === 'rush') {
+    const rival = rv.car || rv;
+    map.fillStyle = '#62baff';
+    map.strokeStyle = '#62baff';
+    map.lineWidth = 0.46;
+    if (rv.target) {
+      map.beginPath();
+      map.moveTo(rv.x, rv.z);
+      map.lineTo(rv.target.car.x, rv.target.car.z);
+      map.stroke();
+    }
+    map.beginPath();
+    map.arc(rival.x, rival.z, 1, 0, Math.PI*2);
+    map.fill();
+    for (const call of rush.calls) if (call.state === 'waiting') {
+      map.fillStyle = '#70ffc5';
+      map.beginPath();
+      map.arc(call.car.x, call.car.z, 0.85, 0, Math.PI*2);
+      map.fill();
+    }
+    if (rush.waiting) {
+      map.fillStyle = '#ffc044';
+      map.fillRect(rush.waiting.x-0.8, rush.waiting.z-0.8, 1.6, 1.6);
+    }
+  }
+  map.translate(actor.x,actor.z);
+  map.rotate(driving ? -actor.yaw : Math.PI);
+  map.beginPath();
+  map.moveTo(0,1.7);
+  map.lineTo(-1.1,-1);
+  map.lineTo(0,-0.6);
+  map.lineTo(1.1,-1);
+  map.closePath();
+  map.fillStyle = '#fff';
+  map.fill();
+}
+const nose = document.getElementById('nose');
+const pin = document.getElementById('bayPin');
+function updateInk(active, car, goal) {
+  document.body.classList.toggle('arcade', !!active);
+  nose.hidden = !active || !car;
+  pin.hidden = !active || !car || !goal;
+  if (nose.hidden) return;
+  const p = worldToScreen(car.x, car.z, 0.5);
+  const tip = worldToScreen(car.x + Math.sin(car.yaw)*2.05, car.z + Math.cos(car.yaw)*2.05, 0.5);
+  nose.style.transform = 'translate('+tip.x+'px,'+tip.y+'px) rotate('+Math.atan2(tip.y-p.y,tip.x-p.x)+'rad)';
+  if (!goal) return;
+  const label = car.delivering ? 'PICK-UP' : 'BAY ' + String(goal.id).padStart(2,'0');
+  if (pin.textContent !== label) pin.textContent = label;
+  // Anchor to the projected destination, including angled and staggered bays.
+  const spot = worldToScreen(goal.x, goal.z, 0);
+  const distance=Math.hypot(spot.x-p.x,spot.y-p.y);
+  const edge = worldToScreen(goal.x,goal.z-1.85,0);
+  const header = innerWidth<550 || innerHeight>=innerWidth ? 136 : innerHeight<590 ? 80 : 138;
+  const below=edge.y<header;
+  spot.y = below ? spot.y+Math.abs(edge.y-spot.y)+31 : edge.y;
+  pin.classList.toggle('below',below);
+  pin.hidden = spot.y < header || spot.y > innerHeight-10 || distance<58 || spot.x < 45 || spot.x > innerWidth-45 || Math.hypot(spot.x-p.x,spot.y-p.y)<75;
+  pin.style.transform = 'translate('+spot.x+'px,'+spot.y+'px) translate(-50%,-100%)';
+  pin.classList.toggle('returning',!!car.delivering);
+}
+const destinationMarker = document.getElementById('destinationMarker');
 
 function applyLoadedSave() {
   G.best = save.best;
@@ -36,7 +186,11 @@ function applyLoadedSave() {
 }
 
 function enableTitleWhenReady() {
-  if (assetsReady && saveReady) setTitleButtons(true);
+  if (!assetsReady || !saveReady || controlsReady) return;
+  controlsReady = true;
+  setTitleButtons(true);
+  track('controls_ready');
+  platform.loadingComplete();
 }
 
 if (!platformExpected) {
@@ -44,63 +198,8 @@ if (!platformExpected) {
   applyLoadedSave();
 }
 
-/* ---------- touch screens: lift the view clear of the on-screen controls ---------- */
-// When the car you drive, the bay or PICK-UP ring it is heading for, or the valet on foot would sit under the pedals,
-// the steering wheel or the joystick, the camera pans so it rises above them. The controls keep their full size,
-// and the view eases back once nothing important is underneath.
-const mobileControlsEl = document.getElementById('mobileControls');
-const CAM_ELEVATION_SIN = 25 / Math.hypot(25, 20.7);   // how much screen height one unit of lot depth takes (camera ~50° up)
-let liftPx = 0;
-// Keep camera easing from snapping forward after a slow frame, and give car hand-offs
-// enough time to read as one continuous move on touch devices.
-const CAMERA_EASE_MAX_DT = 1 / 30;
-const CAMERA_LIFT_EASE = 2.1;
-const CAMERA_FOLLOW_EASE = 2.0;
-
-function controlRects() {
-  if (!mobileControlsEl || mobileControlsEl.dataset.state === 'hidden' || !mobileControlsEl.offsetWidth) return [];
-  return [...mobileControlsEl.querySelectorAll('.left-control, .drive-pedals, .mobile-park, .mobile-honk')]
-    .filter((el) => el.offsetWidth > 0)
-    .map((el) => el.getBoundingClientRect());
-}
-
-// What must stay visible: [x, z, radius] in lot units.
-function liftTargets() {
-  const pts = [];
-  const car = G.activeCar;
-  if (car) {
-    pts.push([car.x, car.z, 1.5]);
-  } else if (G.mode === 'rush' && rush.pl && rush.pl.mode === 'foot') pts.push([rush.pl.x, rush.pl.z, 0.8]);
-  return pts;
-}
-
-// Returns how far (in lot units) to pan the camera towards the front of the lot this frame.
-function updateLift(dt) {
-  const cameraDt = Math.min(Math.max(dt, 0), CAMERA_EASE_MAX_DT);
-  const H = canvas.clientHeight || innerHeight;
-  const pxPerUnit = H / ((camera.top - camera.bottom) / camera.zoom);
-  let target = 0;
-  const rects = G.running && !G.paused ? controlRects() : [];
-  if (rects.length) {
-    for (const [x, z, r] of liftTargets()) {
-      const s = worldToScreen(x, z, 0);
-      const y0 = s.y + liftPx;                                   // where it would be on screen with no lift
-      const rx = r * pxPerUnit, ry = r * pxPerUnit * CAM_ELEVATION_SIN;
-      for (const b of rects) {
-        if (s.x + rx < b.left - 10 || s.x - rx > b.right + 10) continue;   // not above this control
-        target = Math.max(target, y0 + ry - (b.top - 14));
-      }
-    }
-    target = Math.min(Math.max(0, target), H * 0.24);            // never pan more than about a quarter of the screen
-  }
-  liftPx += (target - liftPx) * (1 - Math.exp(-cameraDt * CAMERA_LIFT_EASE));
-  if (target === 0 && liftPx < 0.5) liftPx = 0;
-  return liftPx / pxPerUnit / CAM_ELEVATION_SIN;
-}
-
 function update(dt) {
   if (!G.paused) { updateFigures(dt); updateFx(dt); animateCars(dt); }
-  updateRushRings();
   if (G.running && !G.paused && G.mode === 'rush') {
     if (!rush.picking) updateRush(dt);   // the perk picker freezes the whole run
   } else if (G.running && !G.paused) {
@@ -109,61 +208,57 @@ function update(dt) {
     markAllSlots(false);
   }
 
+  updateRushRings();
+  renderClub();
   updateMobileControls();
   const viewWidth = canvas.clientWidth || innerWidth;
   const viewHeight = canvas.clientHeight || innerHeight;
-  const portrait = viewWidth / viewHeight < 0.9 && (G.mode === 'rush' || Boolean(G.activeCar));
-  if (portrait !== cameraUsesPortraitFollow) {
-    cameraUsesPortraitFollow = portrait;
-    resize();
+  const car = G.activeCar;
+  const actor = G.running && !rush.picking && G.phase !== 'exit'
+    ? car || (G.mode === 'rush' && rush.pl?.mode === 'foot' ? rush.pl : null) : null;
+  const goal = !actor ? null : car ? (car.delivering ? HANDOFF : car.slot)
+    : routeTarget();
+  arcadeView(actor, viewWidth/viewHeight, G.paused ? 0 : dt, touchCapable, goal, reduceMotion, viewWidth, !car && !layoutDirty ? walkZone?.rect : null);
+  updateInk(actor && !G.paused, car, goal);
+  lotMap.hidden = !actor || G.paused || viewWidth / viewHeight >= 1.25;
+  if (lotMap.hidden) mapDelay = 0;
+  else if ((mapDelay -= dt) <= 0) {
+    drawMap(actor, goal, !!car);
+    mapDelay = touchCapable ? 1/20 : 0;
   }
-  if (portrait) {
-    let target = null;
-    if (G.running && G.mode === 'rush' && rush.pl) {
-      target = rush.pl.mode === 'drive' && G.activeCar ? G.activeCar : rush.pl;
-    } else if (G.running && G.activeCar) target = G.activeCar;
-    const targetX = target ? target.x : 0;
-    const targetZ = target ? target.z : -1.7;
-    const cameraDt = Math.min(Math.max(dt, 0), CAMERA_EASE_MAX_DT);
-    const blend = 1 - Math.exp(-cameraDt * CAMERA_FOLLOW_EASE);
-    cameraFocus.x += (targetX - cameraFocus.x) * blend;
-    cameraFocus.z += (targetZ - cameraFocus.z) * blend;
-  } else {
-    cameraFocus.x = 0;
-    cameraFocus.z = -1.7;
-  }
-
-  let cameraShake = 0;
-  if (G.shake > 0) {
-    cameraShake = (Math.random() - 0.5) * G.shake * 0.7;
-    G.shake = Math.max(0, G.shake - dt * 1.6);
-  }
-  if (portrait) {
-    liftPx = 0;
-    camera.position.set(cameraFocus.x + cameraShake, 25, cameraFocus.z + 20.7);
-    camera.lookAt(cameraFocus.x, 0, cameraFocus.z);
-  } else {
-    const liftZ = updateLift(dt);   // 0 unless something important would sit under the touch controls
-    camera.position.set(cameraShake, 25, 19 + liftZ);
-    camera.lookAt(0, 0, -1.7 + liftZ);
-  }
-  camera.updateMatrixWorld(true);
+  if (touchCapable && actor && !G.paused) protectView(actor,goal,viewWidth,viewHeight);
+  G.shake = Math.max(0, G.shake - dt * 1.6);
+  G.punch = Math.max(0, G.punch - dt * 3.5);
   if (G.wrongFlash > 0) G.wrongFlash = Math.max(0, G.wrongFlash - dt * 2.5);
-  if (G.punch > 0) {
-    G.punch = Math.max(0, G.punch - dt * 3.5);
-    camera.zoom = 1 + G.punch * 0.02;
-    camera.updateProjectionMatrix();
-  }
+
+  // Keep the destination readable when a portrait screen cannot show the full route.
+  const marker = destinationMarker;
+  if (goal && !G.paused) {
+    const point = worldToScreen(goal.x, goal.z, 0);
+    const lateral = (goal.x - actor.x) * camera.matrixWorld.elements[0] + (goal.z - actor.z) * camera.matrixWorld.elements[2];
+    const side = point.clipped || point.y < 8 || point.y > viewHeight ? (lateral < 0 ? -1 : 1)
+      : point.x < 8 ? -1 : point.x > viewWidth - 8 ? 1 : 0;
+    marker.hidden = !side;
+    if (side) {
+      const label = !car ? (goal === DROPOFF ? 'DROP-OFF' : goal === rush.waiting ? 'KEYS' : 'RETURN') : car.delivering ? 'PICK-UP' : 'BAY ' + String(goal.id).padStart(2, '0');
+      const text = side < 0 ? '◀ ' + label : label + ' ▶';
+      if (marker.textContent !== text) marker.textContent = text;
+      marker.style.left = side < 0 ? '10px' : 'auto';
+      marker.style.right = side > 0 ? '10px' : 'auto';
+      marker.style.top = Math.round(THREE.MathUtils.clamp(point.y, viewHeight * 0.3, viewHeight * 0.6)) + 'px';
+      marker.classList.toggle('returning', !!car?.delivering);
+    }
+  } else marker.hidden = true;
   if (G.flashEl) G.flashEl.style.opacity = reduceMotion ? '0' : String(G.wrongFlash * 0.55);
 
   audio.engine(G.running && !G.paused && !rush.picking && G.activeCar && G.phase === 'arrival' ? Math.abs(G.activeCar.speed) : null,
-    G.activeCar && G.activeCar.file);
+    G.activeCar?.secret?.file || G.activeCar?.file);
 
   // Music follows the action: more layers and a faster tempo with combo, level and low time.
   if (G.running && !G.paused) {
     if (G.mode === 'rush') {
       audio.musicSet(tutorial.on ? 0.25 : 0.22 + rush.mult * 0.09 + rush.level * 0.02 + (G.seconds < 10 ? 0.15 : 0),
-        84 + rush.level * 2 + rush.mult * 2, rush.mult >= 6 ? 2 : 0);
+        84 + rush.level * 2 + rush.mult * 2 + (rush.club?.panic ? 18 : rush.club?.wave.phase==='live' ? 24 : 0), 0);
     } else {
       audio.musicSet(0.25 + Math.min(G.streak, 8) * 0.07 + (G.phase === 'pickup' ? 0.15 : 0), 92 + G.shift * 3, 0);
     }
@@ -171,22 +266,12 @@ function update(dt) {
 }
 
 /* ---------- quality: weak devices (and slow frame rates) get a lighter renderer ---------- */
-const tabletTouch = touchCapable && Math.min(innerWidth, innerHeight) >= 700;
-const lowEnd = (navigator.deviceMemory && navigator.deviceMemory <= 4)
-  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4)
-  || tabletTouch;
-
 let quality = '';
 let shadowFrame = 0;
+let thermalLimit = false;
 
-let fpsFrames = 0, fpsTime = 0, slowRuns = 0;
-const fpsMeter = location.search.includes('debug') ? document.createElement('div') : null;
-let meterFrames = 0, meterTime = 0;
-if (fpsMeter) {
-  fpsMeter.style.cssText = 'position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:90;padding:4px 8px;border:1px solid #8aa5b5;border-radius:8px;background:#07131ddd;color:#e9f5fa;font:700 11px/1.2 system-ui,sans-serif;pointer-events:none;white-space:nowrap';
-  fpsMeter.textContent = 'FPS --';
-  document.body.append(fpsMeter);
-}
+let fpsFrames = 0, fpsTime = 0;
+let lowFpsDuration = 0, stableFpsDuration = 0;
 
 // Opt-in attribution wraps actual WebGL render submissions, including material groups
 // and shadow-map passes; it is off in normal builds to avoid profiling overhead.
@@ -222,122 +307,98 @@ if (drawAuditEnabled) {
 
 function setQuality(q) {
   if (q === quality) return;
-  quality = q;
-  // Keep mobile shadows and scene lighting, but use a smaller map; this saves GPU work without
-  // dropping the image resolution or making the low preset look washed out.
-  const size = q === 'ultra' ? 256 : touchCapable ? (q === 'low' ? 512 : 1024) : (q === 'low' ? 1024 : 2048);
-  renderer.shadowMap.enabled = q !== 'ultra';
+  quality = q === 'low' ? 'low' : 'high';
+  // Keep textures, fog and color grading unchanged. Low
+  // removes the expensive dynamic shadow pass; contact-shadow decals remain.
+  const size = touchCapable ? (quality === 'low' ? 512 : 1024) : (quality === 'low' ? 1024 : 2048);
+  renderer.shadowMap.enabled = quality === 'high';
+  moonLight.castShadow = quality === 'high';
   renderer.shadowMap.autoUpdate = !touchCapable;
   renderer.shadowMap.needsUpdate = true;
   shadowFrame = 0;
-  // Low mode preserves local lighting. Only the emergency ultra preset removes these lights.
-  scene.traverse((object) => {
-    if (object.isPointLight) object.visible = q !== 'ultra';
-  });
-  if (q === 'ultra') scene.fog = null;
-  else if (scene.fog === null) scene.fog = new THREE.FogExp2('#11293a', 0.011);
-  renderer.toneMapping = q === 'ultra' ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
   moonLight.shadow.mapSize.set(size, size);
   if (moonLight.shadow.map) { moonLight.shadow.map.dispose(); moonLight.shadow.map = null; }
+  lowFpsDuration = 0;
+  stableFpsDuration = 0;
   resize();
 }
 
-// The whole play area that must always be visible, as world points: the entry lane (x -16.5) to the exit (x 16.5),
-// the building front / doors at the back (z -10.2, up to 3 high) and the front curb (z 9.9).
-const FIT_POINTS = [];
-for (const x of [-16.5, 16.5]) {
-  FIT_POINTS.push(new THREE.Vector3(x, 3, -10.2), new THREE.Vector3(x, 0, -10.2), new THREE.Vector3(x, 0, 9.9));
-}
-
-// Landscape frames the lot for touch controls; portrait keeps the landscape scale and follows the active valet/car.
 function resize() {
-  const W = canvas.clientWidth || innerWidth, H = canvas.clientHeight || innerHeight, aspect = W / H;
-  const portrait = aspect < 0.9 && (G.mode === 'rush' || Boolean(G.activeCar));
-  cameraUsesPortraitFollow = portrait;
-  // Low mode keeps the same mobile pixel density as high so text and edges stay crisp;
-  // it saves work through lighter shadow updates instead of shrinking the whole image.
-  const pixelRatioCap = quality === 'ultra' ? (touchCapable ? 0.65 : 0.8)
-    : quality === 'low' ? (touchCapable ? 1.5 : 1.2)
-      : (touchCapable ? 1.5 : 2);
+  layoutDirty = true;
+  const W = canvas.clientWidth || innerWidth, H = canvas.clientHeight || innerHeight;
+  // Only the 3D canvas scales. HTML controls and text stay at native resolution.
+  const low = quality === 'low';
+  const pixelRatioCap = touchCapable
+    ? Math.min(thermalLimit ? 1 : low ? 1.2 : 1.5, Math.sqrt((thermalLimit ? 490000 : low ? 640000 : 1100000) / (W * H)))
+    : low ? 1.2 : 2;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, pixelRatioCap);
   if (renderer.getPixelRatio() !== pixelRatio) renderer.setPixelRatio(pixelRatio);
   renderer.setSize(W, H, false);
-  if (!portrait) cameraFocus = { x: 0, z: -1.7 };
-  camera.position.set(portrait ? cameraFocus.x : 0, 25, portrait ? cameraFocus.z + 20.7 : 19);
-  camera.lookAt(portrait ? cameraFocus.x : 0, 0, portrait ? cameraFocus.z : -1.7);
-  camera.updateMatrixWorld(true);
-
-  // Extents of the play area in camera space (x = screen right, y = screen up).
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const p of FIT_POINTS) {
-    const v = p.clone().applyMatrix4(camera.matrixWorldInverse);
-    minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
-    minY = Math.min(minY, v.y); maxY = Math.max(maxY, v.y);
-  }
-  const spanX = maxX - minX, spanY = maxY - minY;
-
-  // Breathing room in pixels: a little at the top, more at the bottom on touch layouts (on-screen controls).
-  const mobileLandscape = W <= 900 && H <= 600 && aspect >= 0.9;
-  const padTop = mobileLandscape ? Math.min(H * 0.035, 24) : Math.min(H * 0.05, 40);
-  const padBot = portrait ? Math.min(H * 0.2, 170)
-    : mobileLandscape ? Math.min(H * 0.09, 58)
-      : W <= 900 ? Math.min(H * 0.16, 110) : Math.min(H * 0.04, 30);
-  const pf = Math.min(0.5, (padTop + padBot) / H);
-  const landscapePad = (Math.min(H * 0.05, 40) + Math.min(H * 0.04, 30)) / H;
-  const landscapeScale = Math.max(spanY / (1 - landscapePad), spanX / (16 / 9));
-
-  const visibleH = (portrait ? landscapeScale : Math.max(spanY / (1 - pf), spanX / aspect)) * (mobileLandscape ? 0.95 : 1);
-  const visibleW = visibleH * aspect;
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2 + (padTop - padBot) / 2 / H * visibleH;
-  const centerX = portrait ? 0 : cx;
-  const centerY = portrait ? (padTop - padBot) / 2 / H * visibleH : cy;
-  camera.left = centerX - visibleW / 2;
-  camera.right = centerX + visibleW / 2;
-  camera.top = centerY + visibleH / 2;
-  camera.bottom = centerY - visibleH / 2;
-  camera.updateProjectionMatrix();
+  if (!G.running) arcadeView(null,W/H,0,touchCapable);
 }
 
 function render() {
   clock.update();
   const raw = clock.getDelta();
-  if (fpsMeter && raw > 0 && raw < 0.5) {
-    meterFrames++;
-    meterTime += raw;
-    if (meterTime >= 0.5) {
-      const fps = Math.round(meterFrames / meterTime);
-      fpsMeter.textContent = `FPS ${fps} · ${quality.toUpperCase()} · ${renderer.info.render.calls} draws`;
-      fpsMeter.style.color = fps < 30 ? '#ff8e85' : fps < 50 ? '#ffd16e' : '#8ce7b2';
-      meterFrames = 0;
-      meterTime = 0;
-    }
-  }
   const slow = G.slowT > 0;
   G.slowT = Math.max(0, G.slowT - raw);
   const dt = Math.min(0.05, raw) * (slow ? 0.4 : 1);
-  // Adapt before the device falls far below the 60 fps target; keep the loop uncapped.
-  if (G.running && !G.paused && quality !== 'ultra' && raw < 0.5) {
+  // Use the detected mobile profile at boot; later switches require sustained
+  // low FPS or a longer stable period so quality does not oscillate.
+  if (G.running && !G.paused && !rush.picking && !document.hidden && raw > 0 && raw < 1) {
     fpsFrames++;
     fpsTime += raw;
-    if (fpsTime >= 1.5) {
+    if (fpsTime >= 1) {
       const measuredFps = fpsFrames / fpsTime;
-      const struggling = quality === 'high' ? measuredFps < 55 : measuredFps < 40;
-      slowRuns = struggling ? slowRuns + 1 : 0;
+      if (quality === 'high') {
+        // A touch device that cannot sustain 45 FPS gets the low-end preset
+        // before its frame pacing degrades into frequent long frames. Desktop
+        // retains the stricter 30 FPS / 30 second emergency fallback.
+        const downgradeFps = touchCapable ? 45 : 30;
+        const downgradeTime = touchCapable ? 3 : 30;
+        lowFpsDuration = measuredFps < downgradeFps ? lowFpsDuration + fpsTime : 0;
+        if (lowFpsDuration >= downgradeTime) setQuality('low');
+      } else {
+        // One further step for sustained GPU pressure, including devices that
+        // already boot without dynamic shadows. Ignore isolated loading spikes.
+        if (touchCapable && !thermalLimit) {
+          lowFpsDuration = measuredFps < 33 ? lowFpsDuration + fpsTime : 0;
+          if (lowFpsDuration >= 4) {
+            thermalLimit = true;
+            lowFpsDuration = 0;
+            resize();
+          }
+        }
+        const recoveryFps = touchCapable ? 54 : 45;
+        const recoveryTime = touchCapable ? 30 : 12;
+        stableFpsDuration = measuredFps >= recoveryFps ? stableFpsDuration + fpsTime : 0;
+        if (stableFpsDuration >= recoveryTime) {
+          stableFpsDuration = 0;
+          if (thermalLimit) {
+            thermalLimit = false;
+            resize();
+          } else if (!constrainedMobile) setQuality('high');
+        }
+      }
       fpsFrames = 0;
       fpsTime = 0;
-      if (slowRuns >= 2) {
-        setQuality(quality === 'high' ? 'low' : 'ultra');
-        slowRuns = 0;
-      }
     }
+  } else {
+    fpsFrames = 0;
+    fpsTime = 0;
+    lowFpsDuration = 0;
+    stableFpsDuration = 0;
   }
   // Schedule the next frame first so a single bad frame never stops the loop, but do not hide repeated failures.
   requestAnimationFrame(render);
+  // Opaque menus cover the lot. Keep the first frame, then leave transitions to CSS.
+  if (firstFrame && !G.running && !ui.overlay.classList.contains('hide') &&
+      (ui.overlay.classList.contains('title') || ui.hero.firstElementChild?.classList.contains('scorecard'))) return;
   let ok = true;
   try { update(dt); } catch (err) { ok = false; reportFrameError(err, 'update'); }
   if (touchCapable && renderer.shadowMap.enabled) {
-    const stride = quality === 'low' ? 3 : 2;
+    const stride = 3;
     renderer.shadowMap.needsUpdate = (++shadowFrame % stride) === 0;
   }
   syncCarShadows();
@@ -355,6 +416,8 @@ function render() {
       .map(([category, calls]) => `${category.padEnd(18)} ${String(calls).padStart(3)}`)
     ].join('\n');
   }
+  if (ok && !firstFrame) { firstFrame = true; track('first_frame'); }
+  if (ok && G.running && !G.paused && !rush.picking && !document.hidden) tickActive(raw);
   if (ok) frameErrors = 0;
 }
 
@@ -365,6 +428,7 @@ let frameErrors = 0, errorCardUp = false;
 
 function reportFrameError(err, where) {
   frameErrors++;
+  if (frameErrors === 1) track('error', { stage: where });
   if (frameErrors === 1 || frameErrors % 120 === 0) console.error(`Frame ${where} failed (${frameErrors} in a row)`, err);
   if (frameErrors >= MAX_BAD_FRAMES) showErrorCard(err);
 }
@@ -372,13 +436,14 @@ function reportFrameError(err, where) {
 function showErrorCard(err) {
   if (errorCardUp) return;
   errorCardUp = true;
+  platform.gameplayStop();
   G.paused = true;
   const el = document.createElement('div');
   el.setAttribute('role', 'alertdialog');
   el.style.cssText = 'position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:#0a1822cc;font-family:Nunito,system-ui,sans-serif;color:#fff7e6';
   el.innerHTML = '<div style="max-width:380px;padding:24px 28px;border-radius:22px;background:#0a1822;border:2px solid #ffffff30;text-align:center">'
     + '<h2 style="margin:0 0 8px;font:700 26px Fredoka,system-ui,sans-serif">Something went wrong</h2>'
-    + '<p style="margin:0 0 18px;color:#a9bdc9">The game hit an unexpected error. Your progress is saved.</p>'
+    + '<p style="margin:0 0 18px;color:#a9bdc9">The game stopped. You can return to the title or reload.</p>'
     + '<button data-act="menu" style="margin:4px;padding:12px 20px;border-radius:14px;border:0;background:#ffc247;color:#2a1b00;font:800 16px Nunito,system-ui,sans-serif;cursor:pointer">Back to title</button>'
     + '<button data-act="reload" style="margin:4px;padding:12px 20px;border-radius:14px;border:2px solid #ffffff30;background:transparent;color:#fff7e6;font:800 16px Nunito,system-ui,sans-serif;cursor:pointer">Reload</button></div>';
   el.addEventListener('click', (e) => {
@@ -396,7 +461,7 @@ function showErrorCard(err) {
 
 window.addEventListener('unhandledrejection', (e) => console.error('Unhandled promise rejection', e.reason));
 
-renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); showErrorCard(new Error('WebGL context lost')); });
+renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); track('context_lost'); showErrorCard(new Error('WebGL context lost')); });
 
 const moonLight = initLights(scene);
 
@@ -410,18 +475,20 @@ for (const object of scene.children) {
 applyCosmetics();
 
 addControls();
+bindTricks();
 
 addPauseUI();
 
 addFx();
 
-setQuality(lowEnd ? 'low' : 'high');
+setQuality(constrainedMobile ? 'low' : 'high');
 
 resize();
 
 renderSoundButton();
 
 platformReady.then(async (ok) => {
+  track('sdk_ready', { ok, expected: platformExpected });
   if (ok) {
     platform.onGameSettingsChange((settings) => {
       G.platformMuted = !!(settings && settings.muteAudio === true);
@@ -433,10 +500,16 @@ platformReady.then(async (ok) => {
     if (deviceType) document.body.dataset.device = deviceType;
     const guest = await platform.isGuestUser();
     loadFromPlatform(undefined, guest);
+    platform.onAccountChange(() => {
+      G.running = false;
+      platform.gameplayStop();
+      location.reload();
+    });
   } else if (platformExpected) {
     loadSave();
   }
   saveReady = true;
+  track('save_ready');
   applyLoadedSave();
   enableTitleWhenReady();
 }).catch((err) => {
@@ -445,6 +518,7 @@ platformReady.then(async (ok) => {
     loadSave();
     applyLoadedSave();
   }
+  track('error', { stage: 'save' });
   saveReady = true;
   enableTitleWhenReady();
 });
@@ -452,33 +526,92 @@ platformReady.then(async (ok) => {
 window.focus();
 
 updateBestLine();
+window.addEventListener('focus', refreshDaily);
+document.addEventListener('visibilitychange', refreshDaily);
+setInterval(() => { if (!G.running && !document.hidden) refreshDaily(); }, 5000);
 
 updateHUD();
 
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', resize);
+
+// A rotation may have no transient activation. Arm one retry on the next
+// trusted touch release, leaving the original control's pointer events intact.
+function bindLandscapeFullscreen() {
+  const root = document.documentElement;
+  const request = root.requestFullscreen || root.webkitRequestFullscreen;
+  const enabled = document.fullscreenEnabled ?? document.webkitFullscreenEnabled;
+  if (!touchCapable || !request || enabled === false || !matchMedia('(pointer: coarse)').matches) return;
+  const landscape = matchMedia('(orientation: landscape)');
+  const current = () => document.fullscreenElement || document.webkitFullscreenElement;
+  let armed = false, pending = false, owned = false;
+  async function enter(fromTouch) {
+    if (!armed || pending || !landscape.matches || document.hidden || current()) return;
+    if (!fromTouch && navigator.userActivation?.isActive === false) return;
+    pending = true;
+    armed = false;
+    try {
+      if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: 'hide' });
+      else await request.call(root);
+      owned = true;
+      if (!landscape.matches) leave();
+    } catch {
+      armed = !fromTouch && landscape.matches;
+    } finally { pending = false; }
+  }
+  function leave() {
+    if (!owned || current() !== root) return;
+    owned = false;
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (exit) Promise.resolve(exit.call(document)).catch(()=>{});
+  }
+  function rotate() {
+    armed = landscape.matches && !current();
+    if (landscape.matches) enter(false);
+    else leave();
+  }
+  function changed() {
+    if (!current()) owned = false;
+    armed = false; // Respect a manual exit until the next rotation.
+  }
+  document.addEventListener('fullscreenchange', changed);
+  document.addEventListener('webkitfullscreenchange', changed);
+  if (landscape.addEventListener) landscape.addEventListener('change', rotate);
+  else landscape.addListener(rotate);
+  window.addEventListener('pointerup',event=>{
+    if (event.isTrusted && event.pointerType==='touch' && event.isPrimary) enter(true);
+  }, {capture:true,passive:true});
+  rotate();
+}
+bindLandscapeFullscreen();
 document.addEventListener('fullscreenchange', resize);
 document.addEventListener('webkitfullscreenchange', resize);
 if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
 
-preload()
-  .then(() => {
+async function loadVehicles() {
+  setTitleLoadError('');
+  try {
+    await preload();
     seedCars(2, false);
     assetsReady = true;
+    track('assets_ready');
     enableTitleWhenReady();
-    platform.loadingComplete();
-  })
-  .catch((err) => {
-    platform.loadingComplete();
+  } catch (err) {
+    track('boot_failed', { stage: 'vehicles' });
     console.error('Could not load bundled car models', err);
-    setTitleLoadError('Cars unavailable');
-    toast('Car models failed to load. Check the game files and reload.');
-  });
+    setTitleLoadError('Retry loading');
+    const button = document.getElementById('startRush');
+    button.disabled = false;
+    button.addEventListener('click', loadVehicles, { once: true });
+    toast('Could not load cars. Check your connection and retry.');
+  }
+}
+loadVehicles();
 
 requestAnimationFrame(render);
 
-if (location.search.includes('debug')) {
-  window.__valet = { rush, slots, cars, startRush, start, parkCar, THREE, tutorial, save, offerShiftIntro, endRush, LEVELS, showLevelSelect, showSceneLab, colliders: () => G.colliders,
+if (debugEnabled) {
+  window.__valet = { diagnostics, rush, slots, cars, startRush, start, parkCar, THREE, tutorial, save, offerShiftIntro, endRush, LEVELS, showLevelSelect, showSceneLab, colliders: () => G.colliders,
     get car() { return G.activeCar; }, get mode() { return G.mode; }, get phase() { return G.phase; },
     get score() { return G.score; }, set score(v) { G.score = v; }, get seconds() { return G.seconds; }, set seconds(v) { G.seconds = v; } };
 }

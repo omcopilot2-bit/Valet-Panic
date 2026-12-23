@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Valet Panic · Relaunch scorecard</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a1924;color:#fff8e9;font:16px/1.45 system-ui}main{max-width:1000px;margin:auto;padding:5vw 4vw}h1{font-size:clamp(32px,5vw,54px);letter-spacing:-.05em;margin:.15em 0}h2{font-size:21px;margin:30px 0 12px}b,em{color:#ffca5c;font-style:normal}p,small{color:#b7cdd8;max-width:74ch}section{background:#132e3e;padding:20px;border-radius:16px;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}label{font-size:14px;color:#cee4e9}input,select,button{display:block;width:100%;background:#0a1e2b;color:white;border:1px solid #446277;padding:10px;margin-top:6px;border-radius:9px;font:inherit}button{cursor:pointer;display:inline-block;background:#63e7bb;font-weight:700;color:#123;width:auto;padding:10px 20px}table{border-collapse:collapse;width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:12px 6px;border-bottom:1px solid #284454}th{font-size:12px;text-transform:uppercase;color:#a7c4d1}.pass{color:#68eabd}.low{color:#ff9582}.wrap{overflow:auto}td{white-space:nowrap}#note{font-weight:700;color:#ffca5c} @media print{body,section,input,select,small,label,th,p,b,em{color:black!important;background:white}button{display:none}}
+</style><main>
+<b>VALET PANIC &nbsp; / &nbsp; WEEK 4</b><h1>Relaunch <em>scorecard</em></h1>
+<p>Enter counts from one consistent reporting window and device group. Leave unavailable data blank. Use the same placement for all traffic counts when comparing covers. Entries stay in this tab. Print to PDF to keep a copy.</p>
+<section><label>Window and placement<input placeholder="Dec 1–7 · Gamepage"></label><label>Device<select><option>All</option><option>Touch</option><option>Desktop</option></select></label><label>Cover<select><option>A · Key race</option><option>B · Parking</option><option>Original</option></select></label></section>
+<h2>Traffic and play</h2><section id="counts"></section>
+<h2>Mature cohorts</h2><section id="days"></section>
+<h2>Results</h2><div class="wrap"><table><thead><tr><th>Measure</th><th>Count</th><th>Rate</th><th>95% interval</th><th>Internal goal</th></tr></thead><tbody></tbody></table></div><p id="note"></p>
+<p>Compare the first minute per impression alongside CTR. Only calculate that ratio when visits and impressions share the same attribution. Intervals use the Wilson method and assume independent trials. Repeated impressions or time-window comparisons are directional.</p>
+<p>Original dashboard averages across devices were 3.2% CTR, 3m 47s playtime, 32.42% visit to one minute, 3.99% visit to ten minutes and 1.08% D1. D7 had no mature cohort.</p>
+<button onclick="print()">Print report</button>
+<script>
+const labels=['Impressions','Clicks','Visits','Starts','Reached 1 min','Reached 10 min','Avg playtime (seconds)','D1 eligible','D1 returned','D7 eligible','D7 returned'];
+const fields=labels.map((name,i)=>{const label=document.createElement('label');label.textContent=name;const el=document.createElement('input');el.type='number';el.min=0;el.placeholder='—';el.oninput=update;label.append(el);document.querySelector(i<7?'#counts':'#days').append(label);return el});
+const rates=[['CTR',1,0],['1 min / impression',4,0],['Visit → 1 min',4,2],['Visit → 10 min',5,2],['Start → 1 min',4,3,80],['1 min → 10 min',5,4,25],['D1 retention',8,7,5],['D7 retention',10,9]];
+const pct=n=>(100*n).toFixed(2)+'%';
+function update(){
+ const x=fields.map(f=>f.value===''?null:Number(f.value));
+ let bad=x.some(v=>v!==null&&(!Number.isSafeInteger(v)||v<0))||[3,4,5].some(i=>x[i]!=null&&x[i-1]!=null&&x[i]>x[i-1]);
+ let pending=false,miss=false;
+ const body=document.querySelector('tbody');body.innerHTML='';
+ function row(name,count,value,range,goal,state){
+   const tr=body.insertRow();[name,count,value,range,goal].forEach((v,i)=>{const td=tr.insertCell();td.textContent=v;if(i===2)td.className=state});
+ }
+ for(const [name,a,b,g] of rates){
+   const k=x[a],n=x[b];if(k!==null&&n!==null&&k>n)bad=true;
+   const valid=k!==null&&n>0&&k>=0&&k<=n;
+   const p=k/n,z=1.96,d=1+z*z/n,c=(p+z*z/(2*n))/d,r=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n))/d;
+   if(g&&!valid)pending=true;if(g&&valid&&p*100<g)miss=true;
+   row(name,valid?k+' / '+n:'—',valid?pct(p):'—',valid?pct(Math.max(0,c-r))+' to '+pct(Math.min(1,c+r)):'—',g?g+'%':'—',valid&&g?p*100>=g?'pass':'low':'');
+ }
+ const s=x[6];row('Average playtime','—',s===null?'—':Math.floor(s/60)+'m '+s%60+'s','—','6m',s===null?'':s>=360?'pass':'low');
+ document.querySelector('#note').textContent=bad?'Check count order and whole numbers.':miss||s!==null&&s<360?'Below at least one recovery goal. Review the weakest stage.':pending||s===null?'Waiting for eligible counts and playtime.':'Recovery goals met on point estimates. Review sample sizes, crashes and real player feedback before submission.';
+}
+update();
+</script></main></html>

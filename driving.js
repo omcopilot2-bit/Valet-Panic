@@ -1,10 +1,10 @@
 // Driving physics, collisions and the helpers shared by both modes (snap-into-bay, exit, bay highlights).
 import * as THREE from 'three';
 import { buildPlan, clearanceFn, routeAround, stepDrive } from './autodrive.js';
-import { CAR_BODY_OFFSETS, CAR_BODY_RADIUS, carPathBlocked, carPathHitsCircle, circleVsCollider, circleVsParkingBox, separationNormal } from './collision.js';
+import { bodyOffsets, CAR_BODY_RADIUS, carPathBlocked, carPathHitsCircle, circleVsCollider, circleVsParkingBox, separationNormal } from './collision.js';
 import { angleDifference, BOUNDS, PARKED_HALF, reduceMotion } from './config.js';
 import { audio, gripOf, parkRadius, parkSpeed, parkYaw } from './core.js';
-import { puff } from './fx.js';
+import { puff, tirePrint } from './fx.js';
 import { otherPeople } from './people.js';
 import { rushBump } from './shifts.js';
 import { cars, G, keys, rush, slots, touchInput } from './state.js';
@@ -37,7 +37,7 @@ export function stepExit(car, dt) {
       ...G.colliders.filter((o) => !o.disabled),
       ...slots.filter((s) => s.closed).map((s) => ({ x: s.x, z: s.z, r: Math.hypot(PARKED_HALF.x, PARKED_HALF.z) })),
       // parked cars as the boxes they are, so a detour round a prop cannot clip a neighbour's bumper
-      ...[...cars].filter((o) => o !== car && o.parked && o.slot).map((o) => ({ x: o.x, z: o.z, r: 1.0, halfX: PARKED_HALF.x, halfZ: PARKED_HALF.z })),
+      ...[...cars].filter((o) => o !== car && o.parked && o.slot).map((o) => ({ x: o.x, z: o.z, r: 1.0, halfX: PARKED_HALF.x, halfZ: o.secret ? o.secret.length/2 : PARKED_HALF.z })),
     ];
     car.exitPlan = buildPlan(car, routeAround(car, exitNodes(car), obstacles), { clear: clearanceFn(obstacles), flow: true });
   }
@@ -54,7 +54,7 @@ export function stepExit(car, dt) {
   car.root.position.set(car.x, 0.045, car.z);
   car.root.rotation.y = car.yaw;
   if (car.x > 15) car.exitIgnoreFigure = null;
-  return state === 'done' || car.x > 15;
+  return state === 'done' || (!car.exitRoute?.length && car.x > 15);
 }
 
 export function stepSnap(dt) {
@@ -98,10 +98,10 @@ function pushCar(car, nx, nz, push, quiet = false) {
   }
 }
 
-// The car is approximated by two circles (nose + tail) so long sides and noses collide consistently.
+// The car is approximated by circles along its wheelbase so long sides and noses collide consistently.
 function resolveCollisions(car) {
   const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw), r = CAR_BODY_RADIUS;
-  for (const off of CAR_BODY_OFFSETS) {
+  for (const off of bodyOffsets(car)) {
     const px = car.x + fx * off, pz = car.z + fz * off;
 
     for (const c of G.colliders) {
@@ -116,7 +116,7 @@ function resolveCollisions(car) {
       if (car.propGhostT > 0) continue;
       if (o === car || (o.parked && o.slot && !o.rivalDrive)) continue;
       const ox = Math.sin(o.yaw), oz = Math.cos(o.yaw);
-      for (const oo of CAR_BODY_OFFSETS) {
+      for (const oo of bodyOffsets(o)) {
         const dx = px - (o.x + ox * oo), dz = pz - (o.z + oz * oo), d = Math.hypot(dx, dz), min = r + CAR_BODY_RADIUS;
         if (d < min) {
           const [nx, nz] = separationNormal(dx, dz, `${car.id}:${o.id}`);
@@ -138,7 +138,7 @@ function resolveCollisions(car) {
     for (const s of slots) {
       if (car.propGhostT > 0) continue;
       if (!s.car && !s.closed) continue;     // a closed bay is as solid as a parked car
-      const hit = circleVsParkingBox(px, pz, r, s, PARKED_HALF.x, PARKED_HALF.z);
+      const hit = circleVsParkingBox(px, pz, r, s, PARKED_HALF.x, s.car?.secret ? s.car.secret.length/2 : PARKED_HALF.z);
       if (hit) pushCar(car, hit.nx, hit.nz, hit.depth);
     }
   }
@@ -157,17 +157,17 @@ export function drive(car, dt) {
   car.propGhostT = Math.max(0, (car.propGhostT || 0) - dt);
   const beforeMoveX = car.x, beforeMoveZ = car.z;
   const nitro = G.mode === 'rush' && rush.nitro > 0;
-  const vmax = (nitro ? 6.5 : 4.7) * (car.special === 'vintage' ? 0.8 : 1);
+  const vmax = (car.secret?.speed || 1) * (nitro ? 6.5 : 4.7) * (car.special === 'vintage' ? 0.8 : 1);
 
   const fw0 = car.vx * fX + car.vz * fZ;
   const brakeRequested = touchInput.brake;
   const throttle = brakeRequested ? 0 : digitalThrottle;
   const accel = throttle !== 0 && Math.sign(throttle) !== Math.sign(fw0) && Math.abs(fw0) > 0.3 ? 9 : (nitro ? 11 : 6);   // braking bites harder than accelerating
-  car.vx += fX * throttle * accel * dt;
-  car.vz += fZ * throttle * accel * dt;
+  car.vx += fX * throttle * accel * (car.secret?.speed || 1) * dt;
+  car.vz += fZ * throttle * accel * (car.secret?.speed || 1) * dt;
 
-  const slick = 1 - gripOf();                       // 0 on dry tarmac, ~0.55 in the rain
-  const drag = Math.pow(throttle === 0 ? (q === 'brakes' ? 0.993 : 0.965 + slick * 0.03) : 0.994, dt * 60);
+  const slick = car.secret?.id === 'ghost' ? 0 : 1 - gripOf();                       // 0 on dry tarmac, ~0.55 in the rain
+  const drag = Math.pow(throttle === 0 ? (q === 'brakes' ? 0.993 : (car.secret?.coast || 0.965) + slick * 0.03) : 0.994, dt * 60);
   car.vx *= drag;
   car.vz *= drag;
 
@@ -175,7 +175,7 @@ export function drive(car, dt) {
   {
     const fw = car.vx * fX + car.vz * fZ;
     const lx = car.vx - fX * fw, lz = car.vz - fZ * fw;
-    const k = 1 - Math.pow(q === 'brakes' ? 0.93 : 0.84 + slick * 0.15, dt * 60);
+    const k = 1 - Math.pow(car.secret?.id === 'ghost' ? 0.73 : q === 'brakes' ? 0.93 : 0.84 + slick * 0.15, dt * 60);
     car.vx -= lx * k;
     car.vz -= lz * k;
   }
@@ -205,7 +205,7 @@ export function drive(car, dt) {
   // Realistic steering: a car only turns while it rolls (no spinning on the spot), and the wheel reverses when backing up.
   {
     const fwd = car.vx * fX + car.vz * fZ;
-    car.yaw += steer * dt * 1.5 * (q === 'wide' ? 0.65 : 1) * (1 - slick * 0.3) * Math.min(1, Math.abs(fwd) / 1.3) * Math.sign(fwd);
+    car.yaw += steer * dt * 1.5 * (car.secret?.steer || 1) * (q === 'wide' ? 0.65 : 1) * (1 - slick * 0.3) * Math.min(1, Math.abs(fwd) / 1.3) * Math.sign(fwd);
   }
 
   // Park assist: close to your own bay and slow, the car gently straightens and drifts into the middle.
@@ -249,16 +249,15 @@ export function drive(car, dt) {
   car.dustT = (car.dustT || 0) - dt;
   if (car.dustT <= 0 && car.speed > 2.0 && (nitro || Math.abs(car.vx * fZ - car.vz * fX) > 0.9)) {   // dust only when sliding
     const lat = Math.abs(car.vx * fZ - car.vz * fX);          // sideways slip
+    const venue=G.mode==='rush'?rush.lv?.id:1;
+    if(lat>1.35 && car.speed>3.8) tirePrint(car,fX,fZ,venue);
     car.dustT = lat > 0.9 ? 0.04 : 0.09;
     puff(car.x - fX * 1.3 + (Math.random() - 0.5) * 0.5, 0.15, car.z - fZ * 1.3 + (Math.random() - 0.5) * 0.5, {
-      color: nitro ? 0x6cc8ff : (lat > 0.9 ? 0xe8eef0 : 0xaab6bb), size: nitro ? 0.5 : 0.45, life: 0.55, vy: 0.4, grow: 2.2,
+      color: nitro ? 0x6cc8ff : (venue===9 ? 0xd5f4ff : venue===2||venue===4 ? 0xffdda0 : 0xe8eef0), size: nitro ? 0.5 : 0.45, life: 0.55, vy: 0.4, grow: 2.2,
       opacity: nitro ? 0.7 : (lat > 0.9 ? 0.55 : 0.28), add: nitro,
     });
   }
-  if (car.tailMat) {
-    const braking = brakeRequested || (throttle !== 0 && Math.sign(throttle) !== Math.sign(fw0) && Math.abs(fw0) > 0.3);
-    car.tailMat.color.setHex(braking ? 0xff2a1a : throttle < 0 ? 0xffe8c0 : 0x7a1410);
-  }
+  car.braking = brakeRequested || (throttle !== 0 && Math.sign(throttle) !== Math.sign(fw0) && Math.abs(fw0) > 0.3);
   // Body pitch under throttle and roll in corners.
   if (!reduceMotion && car.body) {
     const fwdS = car.vx * fX + car.vz * fZ;

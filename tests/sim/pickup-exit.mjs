@@ -35,15 +35,16 @@ let droveDownRightRoad = false;
 let finished = false;
 for (let i = 0; i < 600; i++) {
   finished = driving.stepExit(coneCar, 1 / 30);
-  if (coneCar.x >= cfg.CONE_ALLEY_ROAD.rightX - 0.35 && coneCar.z <= cfg.CONE_ALLEY_ROAD.exitJoinZ + 0.35) {
+  // The flow driver rounds the corner and crosses the end without snapping to a point.
+  if (Math.hypot(coneCar.x - cfg.CONE_ALLEY_ROAD.rightX, coneCar.z - cfg.CONE_ALLEY_ROAD.exitJoinZ) < 1) {
     joinedRightRoad = true;
   }
-  if (joinedRightRoad && coneCar.z > cfg.CONE_ALLEY_ROAD.exitJoinZ + 0.1) droveDownRightRoad = true;
+  if (joinedRightRoad && coneCar.z > cfg.CONE_ALLEY_ROAD.exitJoinZ + 4 && Math.abs(coneCar.x - cfg.CONE_ALLEY_ROAD.rightX) < 1) droveDownRightRoad = true;
   if (finished) break;
 }
 assert.ok(joinedRightRoad, 'a Cone Alley departure must reach the right-side road');
 assert.ok(droveDownRightRoad, 'a Cone Alley departure must drive down the right-side road');
 assert.ok(finished, 'a routed car must finish after reaching its final waypoint');
-assert.ok(Math.abs(coneCar.x - cfg.CONE_ALLEY_ROAD.rightX) < 0.01);
-assert.ok(Math.abs(coneCar.z - cfg.CONE_ALLEY_ROAD.exitZ) < 0.01);
+assert.ok(Math.abs(coneCar.x - cfg.CONE_ALLEY_ROAD.rightX) < 0.3);
+assert.ok(Math.abs(coneCar.z - cfg.CONE_ALLEY_ROAD.exitZ) < 0.3);
 console.log('Cone Alley right-road departure check passed');

@@ -57,7 +57,10 @@ export async function initPlatform() {
         loadingStarted = true;
       }
     } catch (e) { console.error('Could not start CrazyGames loading measurement', e); }
-    try { adBlocked = !!(sdk.ad && sdk.ad.hasAdblock && await sdk.ad.hasAdblock()); } catch (e) { adBlocked = false; }
+    // Ad availability must never block save loading or title input.
+    const ad = sdk.ad;
+    if (ad?.hasAdblock) Promise.resolve().then(() => ad.hasAdblock())
+      .then(blocked => { if (blocked) adBlocked = true; }).catch(() => {});
     return true;
   } catch (e) {
     sdk = null;
@@ -67,6 +70,12 @@ export async function initPlatform() {
 }
 
 export const isReady = () => !!sdk;
+
+// The host changes the active Data scope on sign-in or sign-out.
+export function onAccountChange(handler) {
+  try { sdk?.user?.addAuthListener?.(handler); }
+  catch (error) { console.warn('Account listener unavailable', error); }
+}
 
 export async function isGuestUser() {
   if (!sdk || !sdk.user || typeof sdk.user.getUser !== 'function') return false;

@@ -1,3 +1,4 @@
+import { groundRing } from './rings.js';
 // Static scene: lighting, forecourt, hotel, bays, props, and the circle colliders for props.
 import * as THREE from 'three';
 import { mergeGeometries } from './assets/utils/BufferGeometryUtils.js';
@@ -103,13 +104,27 @@ const materials = {
   asphalt: mat(0x35616f, 0.45, 0.12),
   concrete: mat(0x353a34, 0.72),
   trim: mat(0x9c8a67, 0.4, 0.65),
-  green: mat(0x213a30, 0.85),
+  green: mat(0x218158, 0.85, 0, { emissive:0x123c22, emissiveIntensity:.48 }),
   goldLine: mat(0xcdb16f, 0.48, 0.35, { emissive: 0x5a431e, emissiveIntensity: 0.4 }),
   whiteLine: mat(0xc6cec0, 0.65, 0, { emissive: 0x444d42, emissiveIntensity: 0.15 }),
   bayLine: mat(0xc6cec0, 0.65, 0, { emissive: 0x444d42, emissiveIntensity: 0.15 }),   // bay outlines only (unlockable themes)
 };
 
-let bayOutlineBatch = null;
+let bayOutlineBatch = null, bayUndercoat = null;
+
+// Chamfer the back corners so opposing angled bays cannot cross at the finale.
+// Both coats use the same centerline, independent of the selected paint color.
+function bayStripe(width, height) {
+  const shape = new THREE.Shape();
+  const contour = d => {
+    const x=1.73+d, z=2.23+d, bevel=.67+d*.586;
+    return [[-x,2.14],[-x,-z+bevel],[-x+bevel,-z],[x-bevel,-z],[x,-z+bevel],[x,2.14]];
+  };
+  const points = [...contour(width/2), ...contour(-width/2).reverse()];
+  for (const [i,[x,z]] of points.entries()) i ? shape.lineTo(x,-z) : shape.moveTo(x,-z);
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape).rotateX(-Math.PI/2).translate(0,height,0);
+}
 let bayDecalBatch = null;
 let bayDecalAtlas = null;
 let worldScene = null;
@@ -122,10 +137,12 @@ function makeBayNumberAtlas(count) {
   const ctx = canvas.getContext('2d');
   for (let i = 0; i < count; i++) {
     const col = i % columns, row = Math.floor(i / columns), x = col * cell, y = (rows - 1 - row) * cell;
-    ctx.fillStyle = '#17221e'; ctx.fillRect(x, y, cell, cell);
-    ctx.fillStyle = '#c9b47d'; ctx.font = '156px Georgia, serif';
+    ctx.fillStyle = '#112537';
+    ctx.beginPath(); ctx.roundRect(x+7,y+13,242,230,48); ctx.fill();
+    ctx.strokeStyle = '#bb975b'; ctx.lineWidth=7; ctx.stroke();
+    ctx.fillStyle = '#fff2c8'; ctx.font = 'bold 172px Arial';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(i + 1).padStart(2, '0'), x + cell / 2, y + cell / 2);
+    ctx.fillText(String(i + 1).padStart(2, '0'), x + cell / 2, y + cell / 2 + 6);
   }
   bayDecalAtlas = new THREE.CanvasTexture(canvas);
   bayDecalAtlas.colorSpace = THREE.SRGBColorSpace;
@@ -134,7 +151,7 @@ function makeBayNumberAtlas(count) {
 
 // Rebuild after a level changes bay transforms. Eight outlines become one
 // instanced draw, and eight number decals become one atlas-backed draw.
-export function syncBayVisuals(slots) {
+export function syncBayVisuals(slots, venueId) {
   if (!slots.length) return;
   if (!bayOutlineBatch) {
     const template = slots.find((slot) => slot.outline)?.outline;
@@ -146,7 +163,12 @@ export function syncBayVisuals(slots) {
       bayOutlineBatch.receiveShadow = true;
       bayOutlineBatch.frustumCulled = false;
       bayOutlineBatch.raycast = () => {};
-      worldScene.add(bayOutlineBatch);
+      bayUndercoat = new THREE.InstancedMesh(bayStripe(.205,.009), new THREE.MeshBasicMaterial({
+        color:0x102334, toneMapped:false
+      }),slots.length);
+      bayUndercoat.frustumCulled=false;
+      bayUndercoat.raycast=()=>{};
+      worldScene.add(bayUndercoat,bayOutlineBatch);
       slots.forEach((slot) => { if (slot.outline) slot.outline.visible = false; });
     }
   }
@@ -156,8 +178,23 @@ export function syncBayVisuals(slots) {
   for (let index = 0; index < slots.length; index++) {
     const slot = slots[index];
     slot.group.updateMatrixWorld(true);
-    if (bayOutlineBatch) bayOutlineBatch.setMatrixAt(index, slot.group.matrixWorld);
+    const diagonal = Math.abs(Math.sin(2*slot.group.rotation.y)) > .1;
+    if (bayOutlineBatch) {
+      // Trim the paint only. Collision, accepted park poses and halos stay unchanged.
+      const paint = slot.group.matrixWorld.clone();
+      if (diagonal) paint.scale(new THREE.Vector3(1,1,.913));
+      bayOutlineBatch.setMatrixAt(index, paint);
+      bayUndercoat.setMatrixAt(index, paint);
+    }
     if (!slot.decal) continue;
+    // Keep the numerals upright on bays facing away from the camera.
+    slot.decal.rotation.z = -slot.group.rotation.y;
+    // Place numbers off the car centerline, inside the open end of the bay.
+    const across = Math.abs(Math.sin(slot.group.rotation.y)) > .99;
+    const inset = [3,4,6,7,8].includes(venueId) ? 1.92 : 1.55;
+    if (venueId===10 || venueId===9) slot.decal.position.set(1.02,.026,1.91);
+    else slot.decal.position.set(diagonal ? .82 : across ? 1.17 : 1.084, .026, across ? 1.61 : inset);
+    slot.decal.scale.x = diagonal || across ? 1 : .91;
     slot.decal.updateMatrix();
     const geometry = slot.decal.geometry.clone();
     geometry.applyMatrix4(slot.decal.matrix);
@@ -167,12 +204,19 @@ export function syncBayVisuals(slots) {
     geometries.push(geometry);
     slot.decal.visible = false;
   }
-  if (bayOutlineBatch) bayOutlineBatch.instanceMatrix.needsUpdate = true;
+  if (bayOutlineBatch) {
+    bayOutlineBatch.instanceMatrix.needsUpdate = true;
+    bayUndercoat.instanceMatrix.needsUpdate = true;
+  }
   const merged = mergeGeometries(geometries, false);
   geometries.forEach((geometry) => geometry.dispose());
   if (!merged) return;
-  if (bayDecalBatch) { worldScene.remove(bayDecalBatch); bayDecalBatch.geometry.dispose(); }
-  bayDecalBatch = new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ map: bayDecalAtlas, toneMapped: false }));
+  if (bayDecalBatch) {
+    bayDecalBatch.geometry.dispose();
+    bayDecalBatch.geometry = merged;
+    return;
+  }
+  bayDecalBatch = new THREE.Mesh(merged, new THREE.MeshBasicMaterial({ map: bayDecalAtlas, alphaTest: .45, toneMapped: false }));
   bayDecalBatch.name = 'bay-number-atlas-batch';
   bayDecalBatch.userData.drawCategory = 'world';
   bayDecalBatch.castShadow = false;
@@ -193,6 +237,7 @@ export function setBayTheme(t) {
 export const rig = {};
 export const surf = { asphalt: materials.asphalt, ground: null };
 export const shell = new THREE.Group();
+export const arrivalLane = new THREE.Group();
 
 /* ---------- lighting ----------
    Point lights are the expensive part of PBR shading. The original scene had ~44;
@@ -235,19 +280,20 @@ function makePlanter(scene, x, z, size = 1) {
   box(group, 0, 0.37, 0, size * 0.9, 0.08, size * 0.9, materials.trim, false);
   box(group, 0, 0.43, 0, size * 0.78, 0.08, size * 0.78, mat(0x171e17, 0.95), false);
   const bushes = new THREE.InstancedMesh(
-    new THREE.IcosahedronGeometry(0.3, 1), materials.green, 7,
+    new THREE.IcosahedronGeometry(0.3, 0), materials.green, 7,
   );
   bushes.name = 'planter-bush-instances';
   bushes.castShadow = true;
   const transform = new THREE.Object3D();
   for (let i = 0; i < 7; i++) {
     const a = i * 2.4;
-    const r = 0.1 + (i % 3) * 0.09;
-    transform.position.set(Math.cos(a) * r, 0.7 + (i % 3) * 0.07, Math.sin(a) * r);
+    const r = i ? .4 : 0;
+    transform.position.set(Math.cos(a) * r, (i ? .66 : .98) + (i % 3) * 0.07, Math.sin(a) * r);
     transform.scale.setScalar(1 + (i % 2) * 0.2666667);
     transform.scale.y *= 0.8;
     transform.updateMatrix();
     bushes.setMatrixAt(i, transform.matrix);
+    bushes.setColorAt(i, new THREE.Color([0x92b996,0xebffc2,0x78ae94][i%3]));
   }
   bushes.instanceMatrix.needsUpdate = true;
   bushes.computeBoundingSphere();
@@ -334,15 +380,7 @@ function makeBay(scene, slot) {
   g.position.set(slot.x, 0, slot.z);
   scene.add(g);
   const line = materials.bayLine;
-  const len = 4.55, w = 3.5, th = 0.075;
-  const sides = new THREE.BoxGeometry(th, 0.04, len);
-  sides.translate(-w / 2, 0.035, 0);
-  const otherSide = new THREE.BoxGeometry(th, 0.04, len);
-  otherSide.translate(w / 2, 0.035, 0);
-  const back = new THREE.BoxGeometry(w, 0.04, th);
-  back.translate(0, 0.035, -len / 2);
-  const outlineGeometry = mergeGeometries([sides, otherSide, back], false);
-  sides.dispose(); otherSide.dispose(); back.dispose();
+  const outlineGeometry = bayStripe(.103,.023);
   const outline = new THREE.Mesh(outlineGeometry, line);
   outline.castShadow = false;
   outline.receiveShadow = true;
@@ -351,7 +389,7 @@ function makeBay(scene, slot) {
   slot.outline = outline;
 
   const decal = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.05, 1.05),
+    new THREE.PlaneGeometry(1.19, .94),
     new THREE.MeshBasicMaterial({ toneMapped: false }),
   );
   decal.rotation.x = -Math.PI / 2;
@@ -359,12 +397,7 @@ function makeBay(scene, slot) {
   g.add(decal);
   slot.decal = decal;
 
-  const halo = new THREE.Mesh(
-    new THREE.RingGeometry(1.52, 1.7, 64),
-    new THREE.MeshBasicMaterial({ color: 0xffc247, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }),
-  );
-  halo.rotation.x = -Math.PI / 2;
-  halo.position.y = 0.075;
+  const halo = groundRing(0xffc247);
   // Transparent zero-opacity meshes still cost a draw. Create them hidden and
   // let markTarget show only the few bays currently highlighted.
   halo.visible = false;
@@ -391,15 +424,11 @@ export function buildWorld(scene, slots) {
   box(scene, -15, 0.05, -1.2, 0.4, 0.18, 22, curb);
   box(scene, 15, 0.05, -1.2, 0.4, 0.18, 22, curb);
 
-  // wet-look portico, drive lane and painted arrival markings
-  plane(scene, -11.4, -0.035, 3.8, 5.3, 4.1, mat(0x252c27, 0.24, 0.38));
-  for (let z = -7; z < 8; z += 2.4) box(scene, -11.4, 0.012, z, 0.09, 0.018, 1.12, materials.goldLine, false);
-  for (let z = -8; z < 8; z += 0.9) {
-    box(scene, -13.6, 0.014, z, 0.08, 0.02, 0.38, materials.whiteLine, false);
-    box(scene, -9.2, 0.014, z, 0.08, 0.02, 0.38, materials.whiteLine, false);
+  // Isolate approach paint at the curb instead of drawing through bays 01 and 05.
+  for (const x of [-14.07,-13.54,-13.01]) for (const side of [-1,1]) {
+    const wing=box(arrivalLane,x,.01,side*.19,.13,.018,.54,materials.goldLine,false);
+    wing.rotation.y=-side*.72;
   }
-  box(scene, -11.4, 0.025, -7.8, 4.7, 0.04, 0.12, materials.goldLine, false);
-  box(scene, -11.4, 0.025, 8, 4.7, 0.04, 0.12, materials.goldLine, false);
 
   // reflection strips on the wet asphalt
   const reflect = mat(0x71847c, 0.16, 0.7, { transparent: true, opacity: 0.2 });
@@ -480,16 +509,23 @@ export function buildWorld(scene, slots) {
   skylinePlane.raycast = () => {};
   shell.add(skylinePlane);
 
-  // arrival arrows
-  const arrow = mat(0xe6c27c, 0.35, 0.3, { emissive: 0x95713b, emissiveIntensity: 0.7 });
-  for (let i = 0; i < 3; i++) {
-    const a = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.42, 3), arrow);
-    a.rotation.z = -Math.PI / 2;
-    a.position.set(-8.7, 0.12, 2 + i * 0.9);
-    scene.add(a);
-  }
-
+  // The airport uses side curbs instead of the hotel approach lane.
+  batchStaticMeshes(arrivalLane);
+  arrivalLane.userData.staticBatchExclude = true;
+  scene.add(arrivalLane);
   batchStaticMeshes(scene);
+
+  // Extend the horizon around the three sides exposed by the chase view.
+  // Share the hotel's existing texture and keep the overview unobstructed.
+  const horizon = new THREE.Group();
+  for (const [x,z,yaw] of [[25,0,-Math.PI/2],[-25,0,Math.PI/2],[0,21,Math.PI]]) {
+    const block = new THREE.Mesh(skylinePlane.geometry, skylinePlane.material);
+    block.position.set(x,5.4,z);
+    block.rotation.y = yaw;
+    block.layers.set(1);
+    horizon.add(block);
+  }
+  scene.add(horizon);
   // No fixed hotel/floor prop needs a real-time shadow-map pass. Cars and
   // walkers have their own contact-shadow batches, preserving grounded depth.
   scene.traverse((object) => { if (object.isMesh) object.castShadow = false; });
@@ -503,7 +539,7 @@ function batchStaticMeshes(group) {
   group.updateMatrixWorld(true);
   const batches = new Map();
   group.traverse((object) => {
-    if (!object.isMesh || Array.isArray(object.material)) return;
+    if (!object.isMesh || object.isInstancedMesh || Array.isArray(object.material)) return;
     for (let parent = object; parent && parent !== group; parent = parent.parent) {
       if (parent.userData.staticBatchExclude) return;
     }

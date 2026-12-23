@@ -1,19 +1,19 @@
+import { ringMaterial } from './rings.js';
 // Visual effects: dust, sparks, splashes, expanding rings, squash-and-settle animation.
 import * as THREE from 'three';
 import { reduceMotion } from './config.js';
-import { scene } from './core.js';
+import { renderer, scene } from './core.js';
 import { cars } from './state.js';
+import { isConstrainedMobile } from './device-profile.js';
 
 // Transient sprites are one draw apiece. Keep their peak count lower on constrained
 // phones/tablets so collisions and parking bursts cannot create a sudden GPU spike.
-const smallDevice = (navigator.deviceMemory && navigator.deviceMemory <= 4)
-  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4)
-  || (navigator.maxTouchPoints > 0 && Math.min(innerWidth, innerHeight) >= 700);
-const FX_MAX = smallDevice ? 36 : 70;
+const smallDevice = isConstrainedMobile(renderer.getContext());
+const FX_MAX = smallDevice ? 18 : 70;
 
 const fxList = [];
 
-const RING_GEO = new THREE.RingGeometry(0.88, 1, 48);
+const RING_GEO = new THREE.PlaneGeometry(2.5, 2.5);
 
 const FX_TEX = (() => {
   const can = document.createElement('canvas');
@@ -48,7 +48,7 @@ export function puff(x, y, z, o = {}) {
 // An expanding ring on the ground (parks and hand-offs).
 export function ringBurst(x, z, color = 0xffd34a) {
   if (reduceMotion || fxList.length >= FX_MAX) return;
-  const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
+  const m = ringMaterial(color);
   const s = new THREE.Mesh(RING_GEO, m);
   s.userData.drawCategory = 'effects';
   s.rotation.x = -Math.PI / 2;
@@ -59,7 +59,49 @@ export function ringBurst(x, z, color = 0xffd34a) {
   fxList.push({ s, m, ring: true, life: 0.55, max: 0.55, vx: 0, vy: 0, vz: 0, grow: 2.6, size: 0.6, op: 0.8 });
 }
 
+// Short-lived paired tire prints share one draw, even during a continuous drift.
+const tracks=[];
+const tread=new THREE.Object3D();
+let prints=null;
+export function tirePrint(car,fx,fz,venue){
+  if(reduceMotion || smallDevice || tracks.length>=20) return;
+  if(!prints){
+    const mat=new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,opacity:.21});
+    prints=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),mat,40);
+    prints.name='tire-prints';
+    prints.raycast=()=>{};
+    prints.frustumCulled=false;
+    prints.userData.drawCategory='effects';
+    scene.add(prints);
+  }
+  prints.material.color.set(venue===9?0xd2edff:0x111824);
+  const back=(car.footprint?.z || 2.85)*.29;
+  tracks.push({x:car.x-fx*back,z:car.z-fz*back,yaw:car.yaw,fx,fz,
+    half:(car.footprint?.x || 1.5)*.41,life:1});
+}
+
+function updateTracks(dt){
+  if(!prints||!tracks.length)return;
+  let count=0;
+  for(let i=tracks.length-1;i>=0;i--){
+    const t=tracks[i];
+    t.life-=dt*1.32;
+    if(t.life<=0){tracks.splice(i,1);continue;}
+    tread.rotation.set(-Math.PI/2,t.yaw,0,'YXZ');
+    tread.scale.set(.14*t.life,.36,1);
+    for(const side of [-t.half,t.half]){
+      tread.position.set(t.x+side*t.fz,.036,t.z-side*t.fx);
+      tread.updateMatrix();
+      prints.setMatrixAt(count++,tread.matrix);
+    }
+  }
+  prints.count=count;
+  prints.visible=count>0;
+  prints.instanceMatrix.needsUpdate=true;
+}
+
 export function updateFx(dt) {
+  updateTracks(dt);
   for (let i = fxList.length - 1; i >= 0; i--) {
     const f = fxList[i];
     f.life -= dt;
@@ -74,6 +116,8 @@ export function updateFx(dt) {
 }
 
 export function clearFx() {
+  tracks.length=0;
+  if(prints){prints.count=0;prints.visible=false;}
   for (const f of fxList) { scene.remove(f.s); f.m.dispose(); }
   fxList.length = 0;
 }

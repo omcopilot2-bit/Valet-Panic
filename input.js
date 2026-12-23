@@ -1,5 +1,8 @@
+import { touchDown } from './haptics.js';
+import { useTrick } from './club.js';
 // Keyboard, mouse and touch input, plus peeking at parked cars.
 import { peekCar } from './cars.js';
+import { firstInput, track } from './analytics.js';
 import { canUseAction, parkCar, retrieveCar } from './classic.js';
 import { PEEK_DWELL } from './config.js';
 import { keyName } from './keymap.js';
@@ -8,21 +11,24 @@ import { bindTitle, setPaused } from './menus.js';
 import * as platform from './platform.js';
 import { activePet, petThePet, tapPetAt } from './people.js';
 import { honk, releaseHorn } from './shifts-world.js';
-import { startRush, withAd } from './shifts.js';
-import { cars, G, keys, layout, rush, touchInput } from './state.js';
+import { cars, G, keys, layout, openJobs, routeTarget, rush, touchInput } from './state.js';
 
 // Peeking: mouse = hover for a moment, touch/pen = press and hold. A quick click/tap selects the car.
 let peekTimerId = 0, peekArmed = null, peekFired = false;
 let walkPointer = null, steerPointer = null, steerStartValue = 0, steerLastAngle = null, steerAccumulatedAngle = 0;
 const mobileControlsElement = $('#mobileControls');
 
-/* ---------- steering style: the wheel (default) or left / right buttons, chosen in the pause menu ---------- */
+/* ---------- steering style: the wheel or left / right buttons, chosen in the pause menu ---------- */
 const STEER_KEY = 'valetSteer';
-let steerMode = (() => { try { return localStorage.getItem(STEER_KEY) === 'buttons' ? 'buttons' : 'wheel'; } catch (e) { return 'wheel'; } })();
+let steerMode = (() => {
+  try { return localStorage.getItem(STEER_KEY) === 'wheel' ? 'wheel' : 'buttons'; }
+  catch { return 'buttons'; }
+})();
 document.body.dataset.steer = steerMode;
 const steerHeld = { left: false, right: false };
 export const getSteerMode = () => steerMode;
 export function setSteerMode(mode) {
+  track('steering', { layout: mode });
   steerMode = mode === 'buttons' ? 'buttons' : 'wheel';
   document.body.dataset.steer = steerMode;
   try { localStorage.setItem(STEER_KEY, steerMode); } catch (e) { /* storage unavailable */ }
@@ -33,6 +39,7 @@ const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
 function resetWalk() {
   walkPointer = null;
+  $('#walkStick')?.classList.remove('is-held');
   touchInput.walkX = 0;
   touchInput.walkY = 0;
   const knob = $('#walkKnob');
@@ -58,6 +65,7 @@ function resetSteering() {
 }
 
 function resetPedals() {
+  document.querySelectorAll('.pedal.is-held').forEach(b=>b.classList.remove('is-held'));
   touchInput.gas = false;
   touchInput.brake = false;
   touchInput.reverse = false;
@@ -84,7 +92,16 @@ export function updateMobileControls() {
     const callingCompanion = Boolean(companion);
     const actionUnavailable = state === 'walking' && G.mode === 'rush' && !callingCompanion;
     const actionMode = callingCompanion ? `companion:${companion.id}` : actionUnavailable ? 'none' : 'horn';
-    actionButton.hidden = actionUnavailable;
+    if (actionButton.hidden !== actionUnavailable) actionButton.hidden = actionUnavailable;
+    if (companion) {
+      const wait=companion.petCd || 0;
+      if(wait>0 || actionButton.dataset.resting!=='false'){
+        companion.chargeMax=wait>0 ? Math.max(wait,companion.chargeMax||0) : 0;
+        const charge=wait>0?Math.round(100*(1-wait/companion.chargeMax)):100;
+        actionButton.style.setProperty('--charge',charge+'%');
+        actionButton.dataset.resting=String(wait>0);
+      }
+    } else if(actionButton.dataset.resting) delete actionButton.dataset.resting;
     if (actionButton.dataset.actionMode !== actionMode) {
       actionButton.dataset.actionMode = actionMode;
       const hornIcon = actionButton.querySelector('img');
@@ -99,7 +116,13 @@ export function updateMobileControls() {
       actionButton.setAttribute('aria-label', callingCompanion ? `Call ${companion.name}` : actionUnavailable ? '' : 'Honk');
     }
   }
-  control.classList.toggle('has-action', state !== 'hidden' && canUseAction());
+  const available = state !== 'hidden' && canUseAction();
+  control.classList.toggle('has-action', available);
+  if (available) {
+    const label = state === 'walking' ? 'ENTER' : G.activeCar?.delivering ? 'RETURN' : 'PARK';
+    const action = $('#parkBtn');
+    if (action.textContent !== label) action.textContent = label;
+  }
 }
 
 function carAt(e) {
@@ -150,26 +173,46 @@ function labelMoveKeys() {
   } catch (e) { /* optional */ }
 }
 
+function switchJob() {
+  if (!G.running || G.paused || rush.picking || G.mode !== 'rush' || G.activeCar || ui.routeBtn.hidden) return;
+  const jobs = openJobs();
+  if (jobs.length < 2) return;
+  rush.route = jobs[(jobs.indexOf(routeTarget()) + 1) % jobs.length];
+  rush.hudT = 0;
+  track('route_switch', { job: rush.route === rush.waiting ? 'park' : 'return' });
+}
+
 export function addControls() {
+  ui.routeBtn.addEventListener('click', switchJob);
   labelMoveKeys();
   window.addEventListener('blur', () => down.clear());
   window.addEventListener('keydown', (e) => {
+    if (!e.repeat) {
+      audio.unlock();
+      if (ui.overlay.classList.contains('title') && !G.running) audio.menuMusic();
+    }
     const k = keyName(e);
+    if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && rush.club?.ready) {
+      const action = { KeyQ:'whistle', KeyX:'peel', KeyB:'coffee' }[e.code];
+      if (action) useTrick(action);
+    }
+    if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target?.matches?.('input,textarea,[contenteditable]')) switchJob();
     down.add(e.code);
     // Rush end screen: Space / Enter restarts instantly.
     if (G.mode === 'rush' && G.phase === 'over' && (e.code === 'Space' || e.key === 'Enter')
         && !e.repeat && !heldAtEnd.has(e.code) && !platform.adBusy()
         && !ui.overlay.classList.contains('hide') && !ui.overlay.classList.contains('title')
-        && !(document.activeElement && document.activeElement.tagName === 'BUTTON')) {
+        && ui.hero.querySelector('.scorecard') && !document.activeElement?.closest('button,summary')) {
       e.preventDefault();
       audio.ensure();
-      withAd(() => startRush(rush.endNext || G.lastRushOpts));
+      ui.hero.querySelector('#next, #again')?.click();
       return;
     }
     // Menus: let Space / Enter activate the focused button normally (and never "park" from a menu).
     const onButton = document.activeElement && document.activeElement.tagName === 'BUTTON';
     if (onButton && (!G.running || G.paused) && (e.code === 'Space' || e.key === 'Enter')) return;
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
+    if (G.running && !G.paused && !rush.picking && /^(Key[WASDEH]|Arrow.+|Space)$/.test(e.code)) firstInput('keyboard');
     keys.add(k);
     if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) parkCar(); }
     else if (k === 'e' && !e.repeat) parkCar();
@@ -184,14 +227,38 @@ export function addControls() {
     down.delete(e.code);
     heldAtEnd.delete(e.code);
   });
-  window.addEventListener('blur', () => {
+  const releaseInputs = () => {
+    down.clear();
+    heldAtEnd.clear();
     keys.clear();
     releaseHorn();
     resetWalk();
     resetSteering();
     resetPedals();
-  });
-  window.addEventListener('pointerdown', () => window.focus());   // keep keyboard focus when embedded in an iframe
+  };
+  window.addEventListener('blur', releaseInputs);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseInputs(); });
+  // Resume Web Audio directly from the first trusted touch/click. iOS may
+  // suspend or interrupt AudioContext outside the page, and the game should
+  // recover as soon as the player interacts again.
+  // Delegate once: shop cards, rewards and pause actions are rebuilt on demand.
+  window.addEventListener('pointerdown', e => {
+    audio.unlock();
+    window.focus();
+    if (!G.running && ui.overlay.classList.contains('title')) audio.menuMusic();
+    const button = e.target.closest?.('button,summary,[role="button"]');
+    if (!button || button.matches(':disabled,[aria-disabled=true]') ||
+        button.closest('#mobileControls,#tricks')) return;
+    if (e.pointerType === 'touch' && button.id !== 'hapticsToggle') touchDown();
+  }, true);
+  window.addEventListener('click', e => {
+    const button = e.target.closest?.('button,summary,[role="button"]');
+    if (!button || button.matches(':disabled,[aria-disabled=true]') ||
+        button.closest('#mobileControls,#tricks') || button === ui.soundBtn) return;
+    audio.buttonSound(button.matches('#startRush,#resume,#dailyPlay,#next,#again'));
+  }, true);
+  // Older iOS Safari versions may not dispatch Pointer Events consistently.
+  window.addEventListener('touchstart', () => audio.unlock(), { capture: true, passive: true });
 
   canvas.addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'mouse') return;
@@ -220,6 +287,12 @@ export function addControls() {
   canvas.addEventListener('pointercancel', release);
 
   const mobileControls = mobileControlsElement;
+  mobileControls.addEventListener('pointerdown', e => {
+    if (!G.running || G.paused || rush.picking) return;
+    firstInput(e.pointerType || 'touch');
+    if (e.pointerType === 'touch' && e.target.closest('button,#walkStick,#steerControl')) touchDown();
+    if (e.target.closest('button:not(#honkBtn)')) audio.buttonSound();
+  }, true);
   mobileControls.addEventListener('contextmenu', (e) => e.preventDefault());
 
   const walkStick = $('#walkStick');
@@ -237,9 +310,10 @@ export function addControls() {
     walkKnob.style.transform = `translate(${x * radius}px, ${y * radius}px)`;
   };
   walkStick.addEventListener('pointerdown', (e) => {
-    if (mobileControls.dataset.state !== 'walking') return;
+    if (mobileControls.dataset.state !== 'walking' || walkPointer !== null) return;
     e.preventDefault();
     walkPointer = e.pointerId;
+    walkStick.classList.add('is-held');
     walkStick.setPointerCapture(e.pointerId);
     moveWithStick(e);
   });
@@ -274,6 +348,7 @@ export function addControls() {
   steerControl.addEventListener('pointerdown', (e) => {
     if (mobileControls.dataset.state !== 'driving') return;
     e.preventDefault();
+    if (steerPointer !== null) return;
     steerPointer = e.pointerId;
     steerControl.classList.add('is-turning');
     steerStartValue = touchInput.steer;
@@ -301,12 +376,15 @@ export function addControls() {
       if (pointerId !== null && e.pointerId !== pointerId) return;
       pointerId = null;
       touchInput[pedal] = false;
+      button.classList.remove('is-held');
     };
     button.addEventListener('pointerdown', (e) => {
       if (mobileControls.dataset.state !== 'driving') return;
       e.preventDefault();
       pointerId = e.pointerId;
       button.setPointerCapture(e.pointerId);
+      document.querySelectorAll('.pedal.is-held').forEach(b=>b.classList.remove('is-held'));
+      button.classList.add('is-held');
       touchInput.gas = pedal === 'gas';
       touchInput.brake = pedal === 'brake';
       touchInput.reverse = pedal === 'reverse';
@@ -344,7 +422,9 @@ export function addControls() {
   };
   bindSteerButton('#steerLeftBtn', 'left');
   bindSteerButton('#steerRightBtn', 'right');
-  bindSteerButton('#parkBtn', 'park');
+  $('#parkBtn').addEventListener('click', () => {
+    if (canUseAction()) parkCar();
+  });
   const actionButton = $('#honkBtn');
   if (actionButton) {
     let actionPointer = null, actionIsCompanionCall = false;
@@ -376,13 +456,12 @@ export function addControls() {
     renderSoundButton();
     try { localStorage.setItem('valetMute', G.soundOn ? '0' : '1'); } catch (e) { /* ignore */ }
     audio.setEnabled(G.soundOn && !G.platformMuted);
+    if (G.soundOn && !G.platformMuted) {
+      audio.buttonSound(true);
+      if (!G.running && document.body.classList.contains('menu')) audio.menuMusic();
+    }
   });
 
-  const fullscreenBtn = $('#fullscreenBtn');
-  fullscreenBtn.addEventListener('click', toggleFullscreen);
-  document.addEventListener('fullscreenchange', renderFullscreenButton);
-  document.addEventListener('webkitfullscreenchange', renderFullscreenButton);
-  renderFullscreenButton();
 }
 
 export function renderSoundButton() {
@@ -393,56 +472,4 @@ export function renderSoundButton() {
   ui.soundBtn.title = G.platformMuted ? 'Muted by platform settings' : enabled ? 'Mute sound' : 'Enable sound';
   ui.soundBtn.setAttribute('aria-label', G.platformMuted ? 'Sound muted by platform settings' : enabled ? 'Mute sound' : 'Enable sound');
   ui.soundBtn.setAttribute('aria-pressed', String(enabled));
-}
-
-function isFullscreen() {
-  return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-}
-
-function renderFullscreenButton() {
-  const button = $('#fullscreenBtn');
-  if (!button) return;
-  const active = isFullscreen();
-  button.textContent = active ? '×' : '⛶';
-  button.title = active ? 'Exit fullscreen' : 'Enter fullscreen';
-  button.setAttribute('aria-label', button.title);
-  button.setAttribute('aria-pressed', String(active));
-}
-
-async function toggleFullscreen() {
-  if (isFullscreen()) {
-    const exit = document.exitFullscreen || document.webkitExitFullscreen;
-    if (!exit) {
-      toast('This browser does not support exiting fullscreen from the game.');
-      return;
-    }
-    try { await exit.call(document); }
-    catch (error) {
-      console.warn('Fullscreen exit was denied by the browser.', error);
-      toast('The browser could not exit fullscreen. Use its fullscreen control.');
-    }
-    return;
-  }
-
-  const root = document.documentElement;
-  if (!root.requestFullscreen && !root.webkitRequestFullscreen) {
-    toast('Fullscreen is not supported in this browser.');
-    return;
-  }
-  try {
-    if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: 'hide' });
-    else await root.webkitRequestFullscreen();
-  } catch (error) {
-    console.warn('Fullscreen request was denied by the browser.', error);
-    toast('Fullscreen was blocked. Try the browser fullscreen control.');
-    return;
-  }
-
-  if (matchMedia('(pointer: coarse)').matches && screen.orientation && screen.orientation.lock) {
-    try { await screen.orientation.lock('landscape'); }
-    catch (error) {
-      console.warn('Landscape orientation lock is unavailable.', error);
-      toast('Fullscreen is on. Rotate your phone to landscape for the full view.');
-    }
-  }
 }

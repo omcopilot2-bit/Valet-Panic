@@ -4,10 +4,15 @@ const THREE = await import('three');
 const { G, cars } = await import('../state.js');
 const { stepRivalCar } = await import('../rival.js');
 
+const { newNav } = await import('../rivalnav.js');
+const { buildPlan, routeAround, clearanceFn } = await import('../autodrive.js');
+
+// Use the same gear-aware plans as rival.js. Waypoint indices belonged to the old driver.
 function makeCar(id, x, z, yaw, path, speed = 3.4) {
   return {
     id, x, z, yaw, vx: 0, vz: 0, speed: 0, root: new THREE.Group(),
-    rivalDrive: { kind: 'park', path, i: 0, speed, steer: 0 },
+    rivalDrive: { kind: 'park', plan: buildPlan({x,z}, routeAround({x,z}, path, G.colliders), { clear: clearanceFn(G.colliders) }), nav: newNav(),
+      goal: path.at(-1), age: 0, speed },
   };
 }
 
@@ -25,45 +30,25 @@ for (let i = 0; i < 120; i++) {
     Math.cos(turningCar.yaw - oldYaw),
   );
   assert.ok(Math.abs(yawChange) <= 3.2 / 60 + 1e-6, 'rival steering turns gradually');
-  assert.ok(dx >= 0 && Math.abs(dz) < 1e-8, 'rival keeps moving directly along its route');
+  assert.ok(Math.hypot(dx,dz) <= 3.4 / 60 + 1e-6, 'rival turns without teleporting');
 }
-assert.ok(Math.abs(turningCar.yaw - Math.PI / 2) < 0.05, 'rival smoothly aligns with its waypoint');
+assert.ok(turningCar.x > 3 && Math.abs(turningCar.yaw - Math.PI / 2) < 0.25,
+  'rival turns toward its waypoint and travels along the approach');
 
 cars.clear();
-const pinnedCar = makeCar('pinned', 0, 0, Math.PI, [
-  { x: 0.4, z: 0, yaw: Math.PI },
-  { x: 5, z: 0 },
+const reverseCar = makeCar('reverse', 0, 0, Math.PI, [
+  { x: 0, z: 3, yaw: Math.PI }, { x: 0, z: -20, yaw: Math.PI },
 ]);
-cars.add(pinnedCar);
-for (let i = 0; i < 60; i++) stepRivalCar(pinnedCar, 1 / 60);
-assert.equal(pinnedCar.rivalDrive.i, 1, 'rival clears a nearby pinned-heading waypoint');
-
-const reverseCar = makeCar('reverse', 0, 0, 0, [{ x: 0.5, z: 0, yaw: Math.PI }, { x: 50, z: 0 }]);
-cars.clear();
 cars.add(reverseCar);
-for (let i = 0; i < 180; i++) {
-  const oldYaw = reverseCar.yaw;
+assert.equal(reverseCar.rivalDrive.plan.segs[0].gear, -1);
+let furthest = 0;
+for (let i = 0; i < 200; i++) {
   stepRivalCar(reverseCar, 1 / 60);
-  const yawChange = Math.atan2(
-    Math.sin(reverseCar.yaw - oldYaw),
-    Math.cos(reverseCar.yaw - oldYaw),
-  );
-  assert.ok(Math.abs(yawChange) <= 3.2 / 60 + 1e-6, 'reverse approach keeps rotating at the normal steering rate');
-  if (reverseCar.rivalDrive.i === 1) break;
+  furthest = Math.max(furthest, reverseCar.z);
+  assert.ok(Math.cos(reverseCar.yaw) < -0.99, 'reverse segment preserves facing');
 }
-assert.equal(reverseCar.rivalDrive.i, 1, 'reverse approach waits to align instead of snapping at the waypoint');
-assert.ok(Math.abs(Math.atan2(Math.sin(reverseCar.yaw - Math.PI), Math.cos(reverseCar.yaw - Math.PI))) < 0.05,
-  'reverse approach finishes facing its pinned heading');
-
-const pinnedWrapCar = makeCar('pinned-wrap', 0, 0, Math.PI + 0.01, [
-  { x: 0, z: 0, yaw: -Math.PI + 0.01 },
-  { x: 50, z: 0 },
-]);
-cars.clear();
-cars.add(pinnedWrapCar);
-stepRivalCar(pinnedWrapCar, 1 / 60);
-assert.ok(Math.abs(pinnedWrapCar.yaw - (Math.PI + 0.01)) < 1e-6,
-  'pinned headings equivalent across the angle boundary do not snap a full rotation');
+assert.ok(furthest > 2.8 && reverseCar.z < 0, 'rival backs to the gear change then drives forward');
+assert.equal(reverseCar.rivalDrive.plan.si, 1);
 
 const wraparoundCar = makeCar('wraparound', 0, 0, Math.PI - 0.01, [{ x: -0.3, z: -10 }]);
 cars.clear();
@@ -75,25 +60,16 @@ const yawChange = Math.atan2(
 );
 assert.ok(Math.abs(yawChange) < 0.1, 'rival takes the short turn across the angle boundary');
 
+G.colliders = [{ x: 5, z: 0, r: 0.65 }];
 const squeezingCar = makeCar('squeezing', 0, 0, Math.PI / 2, [{ x: 10, z: 0 }]);
 cars.clear();
 cars.add(squeezingCar);
-G.colliders = [{ x: 1.7, z: 0.95, r: 0.2 }];
-stepRivalCar(squeezingCar, 0.3);
-assert.ok(squeezingCar.x > 0 && squeezingCar.speed > 0,
-  'rival keeps moving when a small sideways adjustment clears an obstacle');
-assert.ok(squeezingCar.z < 0, 'rival squeezes past the clear side instead of only braking short');
+let detour = 0;
+for (let i = 0; i < 140; ++i) {
+  stepRivalCar(squeezingCar, 1 / 60);
+  detour = Math.max(detour, Math.abs(squeezingCar.z));
+  assert.ok(Math.hypot(squeezingCar.x - 5, squeezingCar.z) > 1.2, 'route avoids the obstacle');
+}
+assert.ok(detour > 1 && squeezingCar.x > 5, 'rival replans around a blocked waypoint');
 G.colliders = [];
-
-const nearGoalCar = makeCar('near-goal', 0, 0, Math.PI / 2, [{ x: 1.02, z: 0 }, { x: 50, z: 0 }]);
-cars.clear();
-cars.add(nearGoalCar);
-G.colliders = [{ x: 1, z: 0.95, r: 0.2 }];
-stepRivalCar(nearGoalCar, 0.3);
-assert.ok(nearGoalCar.z < 0 && nearGoalCar.rivalDrive.i === 0,
-  'an obstacle sidestep does not mark the unreached waypoint complete');
-stepRivalCar(nearGoalCar, 0.3);
-assert.equal(nearGoalCar.rivalDrive.i, 1, 'rival rejoins the route after clearing the obstacle');
-G.colliders = [];
-
 console.log('rival steering checks passed');

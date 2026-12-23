@@ -89,7 +89,7 @@ export const dropPath = () => DROPOFF.x < -12
   : [[-11.4, 3.2], [-11.4, WALK_Z], ...toDoor()];                                  // dropped-off guest -> lobby door
 export const exitPath = () => {
   const waitZ = HANDOFF.z - 4.2; // outside even the widest upgraded pick-up ring
-  const waitX = HANDOFF.x > 12 ? HANDOFF.x : HANDOFF.x + 2.7;
+  const waitX = HANDOFF.x > 12 ? 11.4 : HANDOFF.x + 2.7;
   return [[DOOR.x, DOOR.z + 0.6], [11.4, WALK_Z], [11.4, waitZ], [waitX, waitZ]];
 }; // guests wait beyond the ring on the outer approach, clear of parked bays
 export const HANDOFF = { x: 10.4, z: 5.4 };                                        // pick-up ring (Rush Hour)
@@ -136,23 +136,23 @@ export const RUSH_PERKS = [
    `stars` (tip goals) are no longer used for the star rating: stars come from beating the rival (see duelGoals).
    The rival speeds and the duel goals are first estimates: tune them after playtests. */
 export const LEVELS = [
-  { id: 1, name: 'Welcome Shift', tagline: 'Eight bays, wide rings, no surprises.', secs: 210, guests: 10, stars: [180, 260, 350], diff: 1, calls: 1, callsFrom: 5,
+  { id: 1, name: 'Welcome Shift', tagline: 'Eight bays, wide rings. Beat Benny to the keys!', secs: 90, guests: 3, stars: [180, 260, 350], diff: 1, calls: 1, callsFrom: 5,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 1.2, speedScale: 1.1, cones: [], cart: null, vipRate: 0, quirks: [], gap: 0.8 },
-  { id: 2, name: 'Lunch Rush', tagline: 'All eight bays open in staggered 90-degree rows.', secs: 240, guests: 11, stars: [210, 310, 420], diff: 2, calls: 1, callsFrom: 10,
+  { id: 2, name: 'Lunch Rush', tagline: 'Take the keys or answer the bell before your rival does.', secs: 110, guests: 5, stars: [210, 310, 420], diff: 2, calls: 1, callsFrom: 10,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 1, speedScale: 1, cones: [], cart: null, vipRate: 0, quirks: [], gap: 0.5 },
-  { id: 3, name: 'Casino Roundabout', tagline: 'Reverse into eight clear bays around a central fountain.', secs: 240, guests: 11, stars: [210, 310, 420], diff: 3, calls: 1, callsFrom: 10,
+  { id: 3, name: 'Casino Roundabout', tagline: 'Back into the gold ring. Your first bay has steering help.', secs: 150, guests: 7, stars: [210, 310, 420], diff: 3, calls: 1, callsFrom: 10,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'reverse', grip: 1, ringScale: 1.1, speedScale: 1, cones: [], cart: null, vipRate: 0, quirks: [], gap: 0.5 },
   { id: 4, name: 'Cone Alley', tagline: 'Work around the planted median and traffic cones.', secs: 275, guests: 13, stars: [240, 360, 490], diff: 4, calls: 2, callsFrom: 10,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 1, speedScale: 1, cones: [[-6.2, 3.8], [6.2, 4.4]], cart: null, vipRate: 0.1, quirks: ['brakes'], gap: 0.4 },
-  { id: 5, name: 'Opera Red Carpet', tagline: 'Flank the red carpet through two angled bay columns.', secs: 275, guests: 13, stars: [240, 360, 490], diff: 5, calls: 2, callsFrom: 8,
+  { id: 5, name: 'Opera Red Carpet', tagline: 'Two bells at once. Pick a side of the red carpet.', secs: 275, guests: 13, stars: [240, 360, 490], diff: 5, calls: 2, callsFrom: 8,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 0.45, ringScale: 1.1, speedScale: 1, cones: [], cart: null, vipRate: 0.1, quirks: ['brakes', 'wide'], gap: 0.4 },
-  { id: 6, name: 'Terminal Run', tagline: 'Work curb-side bays along both edges of the terminal.', secs: 305, guests: 15, stars: [280, 420, 560], diff: 6, calls: 2, callsFrom: 8,
+  { id: 6, name: 'Terminal Run', tagline: 'Two guests are waiting. Take a curb lane to pickup.', secs: 305, guests: 15, stars: [280, 420, 560], diff: 6, calls: 2, callsFrom: 8,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 1, speedScale: 1, cones: [], cart: null, vipRate: 0.1, quirks: ['wide'], gap: 0.4 },
   { id: 7, name: 'Tight Squeeze', tagline: 'Tiny rings demand careful parking across all eight bays.', secs: 240, guests: 11, stars: [210, 310, 420], diff: 7, calls: 2, callsFrom: 8,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 0.72, speedScale: 0.8, cones: [], cart: null, vipRate: 0.15, quirks: ['brakes', 'wide'], gap: 0.3 },
   { id: 8, name: 'VIP Gala', tagline: 'Half the guests are VIPs: park them fast for double score.', secs: 305, guests: 15, stars: [280, 420, 560], diff: 8, calls: 2, callsFrom: 8,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 1, ringScale: 1, speedScale: 1, cones: [], cart: null, vipRate: 0.5, quirks: ['leaky'], gap: 0.3 },
-  { id: 9, name: 'Valet Storm', tagline: '60-degree stalls and slick lanes.', secs: 340, guests: 17, stars: [320, 470, 630], diff: 9, calls: 3, callsFrom: 6,
+  { id: 9, name: 'Valet Storm', tagline: 'Two bells, angled stalls and slick lanes.', secs: 340, guests: 17, stars: [320, 470, 630], diff: 9, calls: 3, callsFrom: 6,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'nose', grip: 0.6, ringScale: 1, speedScale: 1, cones: [[-5, 5.0], [1, 6.6]], cart: null, vipRate: 0.2, quirks: ['brakes', 'wide', 'leaky'], gap: 0.3 },
   { id: 10, name: 'Midnight Finale', tagline: 'Reverse park around the rooftop garden beneath the midnight skyline.', secs: 370, guests: 19, stars: [350, 520, 700], diff: 10, calls: 3, callsFrom: 6,
     bays: [0, 1, 2, 3, 4, 5, 6, 7], park: 'reverse', grip: 1, ringScale: 0.9, speedScale: 0.9, cones: [], cart: null, vipRate: 0.35, quirks: ['brakes', 'wide', 'leaky'], gap: 0.25 },

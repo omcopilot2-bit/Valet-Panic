@@ -62,8 +62,6 @@ export function approachPoint(kind, car) {
   return { x: car.x, z: car.slot && car.slot.z < 0 ? APPROACH_TOP : APPROACH_BOTTOM };
 }
 
-// How close he has to get to grab the car (distance to the car's centre).
-export const grabRadius = (kind) => (kind === 'park' ? 2.0 : 2.8);
 
 // Driving route from the drop-off to a bay. A node's `yaw` pins the heading (used for reversing in).
 export function parkRoute(slot, parkYaw) {

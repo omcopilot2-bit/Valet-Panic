@@ -1,0 +1,123 @@
+// Run with Chrome and playwright-core. Force scores at the results boundary only.
+import assert from 'node:assert/strict';
+import { launchTest } from './browser-fixture.mjs';
+
+const {browser,close,url} = await launchTest();
+try {
+  const errors=[];
+  const page=await browser.newPage({hasTouch:true,viewport:{width:1160,height:780}});
+  page.on('pageerror',err=>errors.push(err.message));
+  page.on('console',m=>{ if(m.type()==='error' && !m.text().includes('404')) errors.push(m.text()); });
+  await page.goto(url+'/?debug');
+  await page.waitForFunction(()=>window.__valet && !document.querySelector('#startRush').disabled);
+  const click=selector=>page.locator(selector).tap({timeout:6000});
+  const snap=async name=>{await page.evaluate(()=>Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity && a.effect.getTiming().duration<1000).map(a=>a.finished.catch(()=>{})))); if(process.env.SNAPS) await page.screenshot({path:process.env.SNAPS+'/'+name+'.png'});};
+  const finish=async (margin=2)=>{
+    await page.evaluate(m=>{
+      const v=window.__valet;
+      v.rush.parked = 2+m;
+      v.rush.rival.parked = 2;
+      v.endRush(true);
+    },margin);
+    await page.waitForSelector('.scorecard',{timeout:5000});
+  };
+  const save=()=>page.evaluate(()=>JSON.stringify(__valet.save));
+  const boon=async key=>{
+    assert.equal(await page.locator('.recommended').count(),1);
+    await click('.recommended');
+    assert.equal(await page.evaluate(k=>__valet.rush.perks[k],key),1);
+  };
+  await page.evaluate(()=>__valet.startRush({level:1}));
+  await finish();
+  await snap('result');
+  await click('#next');
+  await snap('lunch');
+  await boon('legs');
+  await page.waitForFunction(()=>__valet.rush.waiting && __valet.rush.calls.length===1);
+  await page.waitForSelector('#switchJob:visible');
+  await snap('choice');
+  await click('#switchJob');
+  await page.waitForFunction(()=>__valet.rush.route === __valet.rush.calls[0].car && document.querySelector('#callMain').textContent.includes('Bay'));
+  await page.keyboard.press('f');
+  await page.waitForFunction(()=>__valet.rush.route === __valet.rush.waiting && document.querySelector('#callMain').textContent.includes('Keys'));
+  await finish();
+  assert.match(await page.innerText('.preview'),/Back into/);
+  assert.ok(await page.locator('.pet-progress').isVisible());
+  for (const [width,height] of [[390,844],[844,390],[360,640]]) {
+    await page.setViewportSize({width,height});
+    await snap('results'+width);
+    const rect=await page.locator('#next').boundingBox();
+    assert.ok(rect.x>=0 && rect.x+rect.width<=width && rect.y>=0 && rect.y+rect.height<=height,JSON.stringify({width,height,rect}));
+  }
+  await click('#next');
+  await snap('casino');
+  await boon('ring');
+  await finish(-1);
+  assert.equal(await page.locator('#practice').count(),0);
+  assert.ok(await page.locator('details .match-note').isHidden());
+  await page.click('details summary');
+  assert.ok(await page.locator('details .match-note').isVisible());
+  await page.click('details summary');
+  await page.locator('#again').focus();
+  const target = await page.evaluate(async()=> (await import('/state.js')).G.score);
+  assert.ok(target>0);
+  assert.equal(await page.innerText('#again'),'Rematch '+await page.evaluate(()=>__valet.rush.club.name)+' →');
+  assert.match(await page.innerText('.result-tip'),/One more job would have tied it/);
+  await page.keyboard.press('Enter');
+  await boon('ring');
+  assert.equal(await page.evaluate(()=>__valet.rush.scoreTarget),target);
+  assert.equal(await page.innerText('#scoreLabel'),'BEAT '+target);
+  await page.evaluate(async n=>{(await import('/state.js')).G.score=n+1;},target);
+  await page.waitForFunction(()=>__valet.rush.targetReached);
+  await finish(-1);
+  assert.match(await page.innerText('.delta'),/vs last try/);
+  assert.equal(await page.evaluate(()=>__valet.diagnostics().filter(e=>e.event==='score_challenge_beat').length),1);
+  await snap('loss');
+  const campaign=await save();
+  await click('#practice');
+  assert.ok(await page.evaluate(()=>__valet.rush.practice && !__valet.rush.scoreTarget));
+  await finish();
+  assert.equal(await save(),campaign);
+  await click('#next');
+  await boon('ring');
+  await finish();
+  const saved=await save();
+  await click('#series');
+  await finish(1);
+  assert.match(await page.innerText('.result-tip'), /Returns \+2/);
+  await click('#next');
+  await page.waitForSelector('#switchJob:visible');
+  await snap('double');
+  await page.evaluate(()=>{ __valet.rush.rival.delivered=1; });
+  await finish(1);
+  assert.match(await page.innerText('.duel-line'),/3.*4/s);
+  assert.match(await page.innerText('.result-tip'), /Parks \+2/);
+  await click('#next');
+  await finish(1);
+  assert.match(await page.innerText('.duel-line'),/6.*4/s);
+  assert.match(await page.innerText('.result-stats'),/You 2 – 1 Rival/);
+  assert.equal(await save(),saved);
+  await click('#menu');
+  await click('#mastery');
+  assert.equal(await page.evaluate(()=>__valet.rush.shiftNo),1);
+  await page.evaluate(()=>{ for(let i=1;i<=10;++i) __valet.save.levels[i]={stars:3,best:123}; });
+  await finish();
+  await click('#menu');
+  await click('#endless');
+  assert.equal(await page.evaluate(()=>__valet.rush.shiftNo),11);
+  for (const level of [5,6,9]) {
+    await page.evaluate(level=>__valet.startRush({level}),level);
+    await click('.recommended');
+    await page.waitForFunction(()=>__valet.rush.calls.length===2);
+    await page.waitForSelector('#switchJob:visible',{timeout:4000});
+    await snap('bells'+level);
+    const first = await page.innerText('#callMain');
+    assert.ok(await page.locator('#brief[data-route=bell] svg .bell').isVisible());
+    assert.equal(first.match(/Bay \d+/g)?.length,2,first);
+    await click('#switchJob');
+    await page.waitForFunction(()=>__valet.rush.route===__valet.rush.calls[1]?.car,null,{timeout:2500});
+    await page.waitForFunction(()=>document.querySelector('#callMain').innerText.startsWith('Bay '+String(__valet.rush.route.slot.id).padStart(2,'0')));
+  }
+  assert.deepEqual(errors,[]);
+  console.log('Campaign, keyboard retry, layouts, boosts, practice, series, mastery and Endless passed');
+} finally { await close(); }

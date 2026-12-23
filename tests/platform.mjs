@@ -128,4 +128,31 @@ assert.equal(localStorage.getItem('valetSave2'), localBeforeSave, 'normal platfo
 assert.equal(JSON.parse(storedPlatformSave).xp, 910);
 appPlatform.loadingComplete();
 
+const plan = {date:'2026-12-18',target:4};
+loggedIn = true;
+storedPlatformSave = null;
+progress.loadFromPlatform();
+progress.recordLevel({id:1}, 125, 1, 2);
+progress.recordDaily(plan,5,3);
+progress.addCoins(200);
+progress.purchaseCompanion('scout');
+progress.equipCompanion('scout');
+progress.addBond('scout',2);
+const firstAccount = storedPlatformSave;
+storedPlatformSave = null;
+progress.loadFromPlatform();
+assert.equal(progress.save.coins,0);
+assert.equal(progress.save.career.nextShift,1);
+assert.deepEqual(progress.save.daily,{});
+assert.equal(progress.save.equippedCompanion,null);
+storedPlatformSave = firstAccount;
+progress.loadFromPlatform();
+assert.equal(progress.save.career.nextShift,2);
+assert.equal(progress.save.levels[1].bestMargin,2);
+assert.equal(progress.save.petBond.scout,2);
+assert.equal(progress.save.equippedCompanion,'scout');
+assert.equal(progress.recordDaily(plan,6,2).coins,0);
+assert.equal(progress.save.coins,25);
+assert.equal(localStorage.getItem('valetSave2'),localBeforeSave);
+
 console.log('platform test: all checks passed');

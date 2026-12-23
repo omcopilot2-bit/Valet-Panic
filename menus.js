@@ -1,3 +1,6 @@
+import * as haptics from './haptics.js';
+import { cleanClub } from './club.js';
+import { fleet } from './fleet.js';
 // Screens: title, locker, level select, pause, end-card helpers and the title-screen button bindings.
 import { resetLot, seedCars } from './cars.js';
 import { start } from './classic.js';
@@ -6,8 +9,10 @@ import { $, applyModeHud, audio, modelCache, TITLE_HTML, toast, ui } from './cor
 import { BOND_PERKS, bondTier, companionById, COMPANIONS } from './economy.js';
 import { cancelPeek, getSteerMode, setSteerMode } from './input.js';
 import * as platform from './platform.js';
-import { bondOf, equip, equipCompanion, equippedItem, isEndlessUnlocked, isLevelUnlocked, isOwned, isUnlocked, itemPrice, levelBest, levelInfo, levelStars, nextShiftNumber, purchaseCompanion, purchaseItem, runLogSummary, save, setCompanionsEnabled, setDebugCompanion, totalStars } from './progress.js';
+import { DAILY_COINS, dailyPlan, tomorrowPlan, bayNumber } from './daily.js';
+import { companionGoal, bondOf, equip, equipCompanion, equippedItem, isEndlessUnlocked, isLevelUnlocked, isOwned, isUnlocked, itemPrice, levelBest, levelInfo, levelStars, nextShiftNumber, purchaseCompanion, purchaseItem, runLogSummary, save, setCompanionsEnabled, setDebugCompanion, totalStars } from './progress.js';
 import { applyLevelLayout, releaseHorn } from './shifts-world.js';
+import { debugEnabled, diagnostics, track } from './analytics.js';
 import { finishTutorial, startRush } from './shifts.js';
 import { generateEndlessShift } from './shift-generator.js';
 import { G, keys, rush, tut, tutorial } from './state.js';
@@ -155,6 +160,7 @@ export function showCompanionShop() {
         equipCompanion(pet.id);
         toast(`${pet.name} joined your valet team!`);
       }
+      track('companion_equipped', { pet: pet.id, adopted: !owned });
       updateBestLine();
       showCompanionShop();
     };
@@ -214,8 +220,10 @@ export function showCard(html, handlers) {
   document.body.classList.add('menu');
   ui.overlay.classList.remove('title');
   ui.hero.innerHTML = html;
+  ui.hero.scrollTop = 0;
+  ui.overlay.scrollTop = 0;
   // Give the main shop and shift-selection menus a consistent, easy-to-reach back control.
-  const backKey = ['lockBack', 'petBack', 'lvBack', 'sceneLabBack', 'companionLabBack'].find((id) => handlers[id]);
+  const backKey = ['garageBack', 'lockBack', 'petBack', 'lvBack', 'sceneLabBack', 'companionLabBack'].find((id) => handlers[id]);
   if (backKey) {
     ui.hero.classList.add('menu-has-back');
     ui.hero.insertAdjacentHTML('afterbegin', '<button class="menu-back" id="menuBack" type="button" aria-label="Go back">← <span>Back</span></button>');
@@ -227,7 +235,53 @@ export function showCard(html, handlers) {
   }
 }
 
+export function refreshDaily() {
+  const now = Date.now();
+  const plan = dailyPlan(now);
+  const tomorrow = tomorrowPlan(now);
+  const record = save.daily[plan.date];
+  const ticket = $('#dailyPlay');
+  if (ticket) {
+    const status = record?.won ? '✓ Replay' : '+' + DAILY_COINS + ' coins';
+    const preview = record?.won ? 'Tomorrow · ' + tomorrow.name + ' · ' + tomorrow.target + '+ jobs' :
+      'First bay ' + bayNumber(plan.bays[0]) + ' · New course at 00:00 UTC';
+    const label = '<b>Daily · ' + plan.name + '<span class="daily-prize">' + status + '</span></b>' +
+      '90s · Beat the rival with ' + plan.target + '+ jobs' + (record ? ' · Best ' + record.best : '') +
+      '<small>' + preview + '</small>';
+    if (ticket.dataset.label !== label) {
+      ticket.innerHTML = label;
+      ticket.dataset.label = label;
+    }
+  }
+  const retry = document.querySelector('[data-daily-date]');
+  if (retry) {
+    const changed = retry.dataset.dailyDate !== plan.date;
+    retry.textContent = changed ? 'Play today · ' + plan.name : 'Replay daily →';
+    const next = changed ? plan : tomorrow;
+    $('#dailyNext').textContent = (changed ? 'Now available' : 'Tomorrow at 00:00 UTC') + ' · ' + next.name +
+      ' · ' + next.target + '+ jobs · First bay ' + bayNumber(next.bays[0]);
+  }
+}
+
+export function showGarage() {
+  const cards=fleet.map((car,i)=>{
+    const owned=save.garage.includes(car.id);
+    return '<div class="garage-car'+(owned?' found':'')+'"><span>'+ (owned?car.icon:'?')+'</span><div><b>'+
+      (owned?car.name:'Mystery car '+(i+1))+'</b><small>'+
+      (owned?car.tip:'Look for the second arrival in Shift '+(i+1))+'</small></div></div>';
+  }).join('');
+  showCard('<div class="hero-eyebrow">NOCTURNE · VEHICLE COLLECTION</div><h1>Crazy <em>Garage</em></h1>'+
+    '<p>Park or return a special car to collect it. '+save.garage.length+' / '+fleet.length+' found.</p>'+
+    '<div class="garage-grid">'+cards+'</div><button class="play ghost" id="garageBack">Main menu</button>', {garageBack:showTitle});
+}
+
 export function updateBestLine() {
+  const garage=$('#garage');
+  if (garage) garage.textContent='Crazy Garage · '+save.garage.length+'/'+fleet.length;
+  refreshDaily();
+  const goal = companionGoal();
+  const pet = $('#petGoal');
+  if (pet) pet.textContent = goal ? goal.name + (goal.left ? ' · ' + goal.left + ' coins to adopt' : ' · Ready to adopt') : '';
   const el = $('#bestLine');
   if (!el) return;
   const parts = [];
@@ -241,23 +295,27 @@ export function updateBestLine() {
     prof.innerHTML = `Valet level ${li.level} · ${li.into}/${li.need} XP<span class="xpbar"><i style="width:${Math.round(li.into / li.need * 100)}%"></i></span>`;
   }
   const wallet = $('#walletBalance');
-  if (wallet) wallet.textContent = `🪙 ${save.coins}`;
+  if (wallet) wallet.textContent = String(save.coins);
 }
 
 // Restores the original title screen (used by "Main menu").
 export function showTitle() {
+  cleanClub();
+  rush.club = null;
   setDebugCompanion(null);
   G.running = false;
   G.paused = false;
   G.mode = 'classic';
   rush.sceneLab = false;
+  rush.daily = null;
   applyModeHud();
   G.phase = 'arrival';
   tutorial.on = false;
+  document.body.dataset.help = '';
   const timeLabel = document.getElementById('timeLabel');
   if (timeLabel) timeLabel.textContent = 'TIME';
   rush.picking = false;
-  audio.musicStop(0.5);
+  audio.menuMusic();
   platform.gameplayStop();
   applyLevelLayout(null);
   resetLot();
@@ -273,14 +331,30 @@ export function showTitle() {
 function buildPause() {
   G.pauseOverlay = document.createElement('div');
   G.pauseOverlay.className = 'overlay hide';
-  G.pauseOverlay.innerHTML = `<div class="hero"><div class="hero-eyebrow">NOCTURNE HOTEL · ON BREAK</div><h1>Shift <em>paused.</em></h1><p>The guests can wait a moment. Your clock is stopped.</p><button class="play" id="resume">Resume</button><p class="steer-label">STEERING LAYOUT</p><button class="play ghost" id="steerWheel" aria-pressed="false">Steering Wheel</button><button class="play ghost" id="steerButtons" aria-pressed="false">Steering Buttons ◀ ▶</button><button class="play ghost" id="skipTut" style="display:none">Skip tutorial</button><button class="play ghost" id="pauseSceneLab" style="display:none">Choose another scene</button><button class="play ghost" id="pauseMenu">Main menu</button><div class="hero-foot">P OR THE PAUSE BUTTON TO RESUME</div></div>`;
+  G.pauseOverlay.innerHTML = `<div class="hero"><div class="hero-eyebrow">NOCTURNE HOTEL · ON BREAK</div><h1>Shift <em>paused.</em></h1><p>The guests can wait a moment. Your clock is stopped.</p><button class="play" id="resume">Resume</button><p class="steer-label">STEERING LAYOUT</p><button class="play ghost" id="steerWheel" aria-pressed="false">Steering Wheel</button><button class="play ghost" id="pauseSteerButtons" aria-pressed="false">Steering Buttons ◀ ▶</button><button class="play ghost" id="skipTut" style="display:none">Skip tutorial</button><button class="play ghost" id="pauseSceneLab" style="display:none">Choose another scene</button>${haptics.supported ? '<button class="play ghost" id="hapticsToggle">Haptics</button>' : ''}<fieldset class="mix"><legend>Sound mix</legend>${['music','engine','effects'].map(k=>`<label>${k}<input type="range" min="0" max="100" value="${audio.levels[k]}" data-mix="${k}"><output>${audio.levels[k]}%</output></label>`).join('')}</fieldset><details class="sound-credits"><summary>Sound credits</summary>
+        Original arcade motors · Valet Panic. <a href="./assets/sounds/CREDITS.txt" target="_blank" rel="noopener">Sources and licenses</a></details><button class="play ghost" id="pauseMenu">Main menu</button><div class="hero-foot">P OR THE PAUSE BUTTON TO RESUME</div></div>`;
   document.body.appendChild(G.pauseOverlay);
+  for (const slider of G.pauseOverlay.querySelectorAll('[data-mix]')) {
+    slider.addEventListener('input',()=>{
+      audio.setLevel(slider.dataset.mix,slider.valueAsNumber);
+      slider.nextElementSibling.value=slider.value+'%';
+    });
+  }
+  const vibration = G.pauseOverlay.querySelector('#hapticsToggle');
+  if (vibration) {
+    const render = () => {
+      vibration.textContent = haptics.enabled ? 'Haptics on' : 'Haptics off';
+      vibration.setAttribute('aria-pressed', String(haptics.enabled));
+    };
+    render();
+    vibration.addEventListener('click', () => { haptics.toggleHaptics(); render(); });
+  }
   G.pauseOverlay.querySelector('#resume').addEventListener('click', () => setPaused(false));
   G.pauseOverlay.querySelector('#steerWheel').addEventListener('click', () => {
     setSteerMode('wheel');
     renderSteerOptions();
   });
-  G.pauseOverlay.querySelector('#steerButtons').addEventListener('click', () => {
+  G.pauseOverlay.querySelector('#pauseSteerButtons').addEventListener('click', () => {
     setSteerMode('buttons');
     renderSteerOptions();
   });
@@ -310,22 +384,24 @@ function renderSteerOptions() {
   if (!G.pauseOverlay) return;
   const buttons = getSteerMode() === 'buttons';
   G.pauseOverlay.querySelector('#steerWheel').setAttribute('aria-pressed', String(!buttons));
-  G.pauseOverlay.querySelector('#steerButtons').setAttribute('aria-pressed', String(buttons));
+  G.pauseOverlay.querySelector('#pauseSteerButtons').setAttribute('aria-pressed', String(buttons));
 }
 
 export function setPaused(p) {
   if (!G.running || p === G.paused || rush.picking) return;   // the perk picker owns the pause while it is open
   releaseHorn();
+  if (p) haptics.stopPulse();
   G.paused = p;
   keys.clear();
   cancelPeek();
+  track(p ? 'pause' : 'resume');
   if (p) platform.gameplayStop(); else platform.gameplayStart();
   if (!G.pauseOverlay) buildPause();
   G.pauseOverlay.classList.toggle('hide', !p);
   G.pauseOverlay.querySelector('#skipTut').style.display = tutorial.on ? '' : 'none';
   renderSteerOptions();
   G.pauseOverlay.querySelector('#pauseSceneLab').style.display = rush.sceneLab ? '' : 'none';
-  audio.pause(p);
+  audio.pause(p, true);
 }
 
 export function addPauseUI() {
@@ -341,7 +417,7 @@ export function addPauseUI() {
   // Tab hidden -> pause. (Window blur no longer pauses, so clicking devtools is fine.)
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { setPaused(true); audio.pause(true); }
-    else if (!G.paused) audio.pause(false);
+    else audio.pause(G.paused, true);
   });
 }
 
@@ -354,10 +430,17 @@ export function setTitleButtons(savesReady = true) {
   const debugShiftPanel = $('#debugShiftPanel');
   const debugShiftGo = $('#debugShiftGo');
   const companionLabBtn = $('#companionLabBtn');
-  const debug = new URLSearchParams(location.search).has('debug');
+  const debug = debugEnabled;
   if (a) a.textContent = ready ? 'Memory' : waiting;
-  if (b) b.textContent = ready ? 'Duel' : waiting;
-  document.querySelectorAll('#start, #startRush, #tutorialBtn, #levelsBtn, #locker, #companions, #logBtn, #sceneLabBtn, #debugShiftGo, #companionLabBtn')
+  const fresh = !tut.rushDone && nextShiftNumber() === 1;
+  ui.overlay.classList.toggle('first-visit', fresh && !debug);
+  if (b) b.textContent = ready ? (fresh ? 'Play first shift' : 'Continue · Shift ' + nextShiftNumber()) : waiting;
+  const desc = ui.overlay.querySelector('.mode-desc');
+  if (desc) {
+    const n = nextShiftNumber();
+    desc.textContent = fresh ? '3 CARS · BEAT THE RIVAL' : (LEVELS[n-1] || generateEndlessShift(n)).name;
+  }
+  document.querySelectorAll('#start, #dailyPlay, #startRush, #tutorialBtn, #levelsBtn, #locker, #garage, #companions, #logBtn, #sceneLabBtn, #debugShiftGo, #companionLabBtn')
     .forEach((el) => { el.disabled = !ready; });
   if (log) log.hidden = !debug;
   if (sceneLab) sceneLab.hidden = !debug;
@@ -378,8 +461,7 @@ function nextShiftOptions() {
 
 // Playtest helper: copies every logged run plus a per-shift summary as JSON, so star goals can be tuned from real sessions.
 function copyPlaytestLog() {
-  if (!save.runLog.length) { toast('No runs logged yet. Play a shift first.'); return; }
-  const txt = JSON.stringify({ summary: runLogSummary(), runs: save.runLog }, null, 1);
+  const txt = JSON.stringify({ events: diagnostics(), summary: runLogSummary(), runs: save.runLog }, null, 1);
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(txt).then(() => toast(`Copied ${save.runLog.length} runs to the clipboard`), () => { window.prompt('Copy the playtest log:', txt); });
   } else window.prompt('Copy the playtest log:', txt);
@@ -387,12 +469,30 @@ function copyPlaytestLog() {
 
 export function bindTitle() {
   setTitleButtons();
+  const tools=ui.hero.querySelector('.lab-toggle');
+  if(tools && debugEnabled){
+    tools.hidden=false;
+    tools.addEventListener('click',()=>{
+      ui.overlay.scrollTop=ui.overlay.scrollHeight;
+      if(document.body.dataset.touch!=='true') $('#debugShiftNo')?.select();
+    });
+  }
   const on = (sel, fn) => { const el = $(sel); if (el) el.addEventListener('click', fn); };
   on('#start', () => { audio.ensure(); start(); });
-  on('#startRush', () => { audio.ensure(); if (tut.rushDone) startRush(nextShiftOptions()); else startRush({ tutorial: true }); });   // the very first visit is the guided run
+  on('#dailyPlay', () => { audio.ensure(); startRush({ daily: true }); });
+  on('#startRush', () => {
+    if (titleLoadError) return;
+    audio.ensure();
+    if (tut.rushDone || nextShiftNumber() > 1) {
+      track('campaign_resume', { nextShift: nextShiftNumber() });
+      startRush(nextShiftOptions());
+    }
+    else startRush({ tutorial: true, opening: true });
+  });
   on('#tutorialBtn', () => { audio.ensure(); startRush({ tutorial: true }); });
   on('#locker', showLocker);
   on('#companions', showCompanionShop);
+  on('#garage',showGarage);
   on('#logBtn', copyPlaytestLog);
   on('#levelsBtn', () => { audio.ensure(); showLevelSelect(); });
   on('#sceneLabBtn', () => { audio.ensure(); showSceneLab(); });
@@ -442,10 +542,13 @@ export function showLevelSelect(requestedPage = null) {
   const pageStart = Math.max(1, Math.floor(((requestedPage || nextShift) - 1) / 10) * 10 + 1);
   const pageEnd = pageStart + 9;
   const endlessUnlocked = isEndlessUnlocked();
+  const mastery = LEVELS.find(lv => levelStars(lv.id) > 0 && levelStars(lv.id) < 3);
+  if (mastery) handlers.mastery = () => startRush({ level: mastery.id });
+  if (endlessUnlocked) handlers.endless = () => startRush({ shiftNo: nextShift });
   const cards = Array.from({ length: 10 }, (_, index) => pageStart + index).map((shiftNo) => {
     const authored = shiftNo <= LEVELS.length;
     const lv = authored ? LEVELS.find((item) => item.id === shiftNo) : generateEndlessShift(shiftNo);
-    const record = authored ? null : save.endless[String(shiftNo)];
+    const record = authored ? save.levels[shiftNo] : save.endless[String(shiftNo)];
     const st = authored ? levelStars(shiftNo) : (record?.stars || 0);
     const best = authored ? levelBest(shiftNo) : (record?.best || 0);
     const open = authored ? isLevelUnlocked(shiftNo) : endlessUnlocked && shiftNo <= nextShift;
@@ -457,14 +560,15 @@ export function showLevelSelect(requestedPage = null) {
       ? 'Earn a star on the previous shift to unlock.'
       : endlessUnlocked ? `Clear shift ${shiftNo - 1} to unlock.` : 'Earn a star on every venue to unlock.';
     const detail = open
-      ? `📍 ${venueName(lv.id)} · ${lv.challengeName ? `${lv.challengeName} · ` : ''}${lv.tagline}`
+      ? `${venueName(lv.id)} · ${lv.challengeName ? `${lv.challengeName} · ` : ''}${lv.tagline}`
       : lockedText;
     return `<button class="lvl-card${isNext ? ' next' : ''}" id="${id}"${open ? '' : ' disabled'}>
+      <img class="venue-photo" src="./assets/ui/venue-${lv.id}.webp" alt="" loading="lazy">
       <b><i>${shiftNo}</i>${lv.name}</b>
       <span class="tag">${detail}</span>
       <div class="mods">${mods}</div>
       <div class="meta"><span class="st">${[1, 2, 3].map((i) => `<span class="${i <= st ? 'on' : ''}">★</span>`).join('')}</span>
-      <span>${open ? (best ? `Best score ${best}` : `${lv.secs}s`) : '🔒'}</span></div></button>`;
+      <span>${open ? (best ? `Best score ${best}${Number.isInteger(record?.bestMargin) ? ' · Best margin ' + (record.bestMargin > 0 ? '+' : '') + record.bestMargin : ''}` : `${lv.secs}s`) : '🔒'}</span></div></button>`;
   }).join('');
   if (pageStart > 1) handlers.shiftsPrev = () => showLevelSelect(pageStart - 10);
   handlers.shiftsNext = () => showLevelSelect(pageStart + 10);
@@ -472,6 +576,10 @@ export function showLevelSelect(requestedPage = null) {
     <div class="hero-eyebrow">SHIFT PROGRESS · ★ ${totalStars()} / ${LEVELS.length * 3}</div>
     <h1 style="font-size:clamp(34px,6vw,50px)">Pick a <em>shift.</em></h1>
     <p style="font-size:16px">Choose a shift. Earn a star to unlock the next one. New generated shifts continue beyond the first ten.</p>
+    <div class="replay-options">
+      ${mastery ? '<button id="mastery">Aim for ★★★ · ' + mastery.name + '</button>' : ''}
+      ${endlessUnlocked ? '<button id="endless">Endless · Shift ' + nextShift + '</button>' : ''}
+    </div>
     <div class="levels">${cards}</div>
     <nav class="shift-pages" aria-label="Shift pages">
       ${pageStart > 1 ? '<button class="shift-page-btn" id="shiftsPrev">← Previous 10</button>' : '<span class="shift-page-spacer"></span>'}

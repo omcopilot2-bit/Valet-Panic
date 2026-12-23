@@ -1,6 +1,6 @@
 const ctx = new Proxy({}, { get: (t, k) => (k === 'createRadialGradient' ? () => ({ addColorStop() {} }) : k in t ? t[k] : () => {}), set: (t, k, v) => { t[k] = v; return true; } });
 const el = (tag = 'div') => ({
-  tagName: tag.toUpperCase(), style: {}, dataset: {}, textContent: '', innerHTML: '', width: 0, height: 0, offsetWidth: 0,
+  tagName: tag.toUpperCase(), style: { setProperty(key, value) { this[key] = String(value); } }, dataset: {}, textContent: '', innerHTML: '', width: 0, height: 0, offsetWidth: 0,
   classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
   addEventListener() {}, removeEventListener() {}, appendChild(c) { return c; }, remove() {}, setAttribute() {}, getAttribute() { return null; },
   querySelector() { return el(); }, querySelectorAll() { return []; }, getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; },

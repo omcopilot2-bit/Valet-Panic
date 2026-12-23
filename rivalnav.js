@@ -1,8 +1,8 @@
 // Tight-space brain for the rival. Pure maths (no scene, no DOM), so it can be simulated in node.
-//   planEscape: a small hybrid A* over (x, z, heading) that mixes forward and reverse arcs, using the real two-circle car body.
+//   planEscape: a small hybrid A* over (x, z, heading) that mixes forward and reverse arcs, using the real vehicle collision profile.
 //   driveRival: follows the current plan, watches for lack of progress, replans, and as a last resort eases through moving traffic.
 import { stepDrive } from './autodrive.js';
-import { carBodiesOverlapAt, carPathHitsCircle, CAR_BODY_OFFSETS, CAR_BODY_RADIUS, circleVsCollider } from './collision.js';
+import { autoEnterDistance, doorDistance, carBodiesOverlapAt, carPathHitsCircle, bodyOffsets, CAR_BODY_RADIUS, circleVsCollider } from './collision.js';
 import { BOUNDS } from './config.js';
 
 const STEP = 0.6;                       // length of one search move
@@ -14,10 +14,10 @@ const MARGINS = [0.08, 0.0];            // try with breathing room first, then s
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 // How deep the car body at this pose sinks into anything solid (0 = clear).
-function depthAt(x, z, yaw, world, margin) {
+function depthAt(x, z, yaw, world, margin, start) {
   const fx = Math.sin(yaw), fz = Math.cos(yaw);
   let worst = 0;
-  for (const off of CAR_BODY_OFFSETS) {
+  for (const off of bodyOffsets(start)) {
     const px = x + fx * off, pz = z + fz * off;
     for (const p of world.props) {
       if (p.disabled) continue;
@@ -26,7 +26,7 @@ function depthAt(x, z, yaw, world, margin) {
     }
     for (const o of world.cars) {
       const ox = Math.sin(o.yaw), oz = Math.cos(o.yaw);
-      for (const oo of CAR_BODY_OFFSETS) {
+      for (const oo of bodyOffsets(o)) {
         const d = CAR_BODY_RADIUS * 2 + margin - Math.hypot(px - o.x - ox * oo, pz - o.z - oz * oo);
         if (d > worst) worst = d;
       }
@@ -60,6 +60,40 @@ function pop(heap) {
   return top;
 }
 
+// Recovery for a blocked runner. Search for any reachable boarding position,
+// rather than repeatedly heading for the same door on the wrong side of a car.
+export function footDetour(start, car, blocked) {
+  const step = 0.22; // smaller than the gap between a parked box and boarding range
+  const heap = [{ x:start.x, z:start.z, i:0, j:0, cost:0, f:0, parent:null }];
+  const seen = new Map([[0,0]]);
+  for (let count=0; heap.length && count<3000; count++) {
+    const node = pop(heap);
+    if (node.cost > seen.get(node.i*512+node.j)) continue;
+    if (doorDistance(car,node.x,node.z) < autoEnterDistance) {
+      const path = [];
+      let lastDir;
+      for (let n=node; n.parent; n=n.parent) {
+        // Keep bends and the destination, skipping straight intermediate steps.
+        if (n.dir !== lastDir) path.push([n.x,n.z]);
+        lastDir = n.dir;
+      }
+      return path.reverse();
+    }
+    for (let di=-1;di<=1;di++) for (let dj=-1;dj<=1;dj++) {
+      if (!di && !dj) continue;
+      const i=node.i+di, j=node.j+dj, key=i*512+j;
+      const cost=node.cost+step*(di && dj ? Math.SQRT2 : 1);
+      if (cost >= (seen.get(key) ?? Infinity)) continue;
+      const x=start.x+i*step, z=start.z+j*step;
+      if (x<BOUNDS.minX || x>BOUNDS.maxX || z<BOUNDS.minZ || z>BOUNDS.maxZ) continue;
+      if (blocked(x,z) || blocked((x+node.x)/2,(z+node.z)/2)) continue;
+      seen.set(key,cost);
+      push(heap,{x,z,i,j,cost,dir:di*3+dj,parent:node,f:cost+1.25*doorDistance(car,x,z)});
+    }
+  }
+  return null;
+}
+
 // Walking distance to the goal round the solids (a cheap flood fill): it stops the search wasting time in dead ends.
 function distanceField(goal, world) {
   const S = 0.5, W = Math.round((BOUNDS.maxX - BOUNDS.minX) / S) + 1, H = Math.round((BOUNDS.maxZ - BOUNDS.minZ) / S) + 1;
@@ -69,7 +103,7 @@ function distanceField(goal, world) {
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
     const x = BOUNDS.minX + i * S, z = BOUNDS.minZ + j * S;
     solid[j * W + i] = world.props.some((p) => !p.disabled && circleVsCollider(x, z, 0.65, p))
-      || world.cars.some((o) => CAR_BODY_OFFSETS.some((k) => Math.hypot(x - o.x - Math.sin(o.yaw) * k, z - o.z - Math.cos(o.yaw) * k) < 1.25)) ? 1 : 0;
+      || world.cars.some((o) => bodyOffsets(o).some((k) => Math.hypot(x - o.x - Math.sin(o.yaw) * k, z - o.z - Math.cos(o.yaw) * k) < 1.25)) ? 1 : 0;
   }
   const heap = [], start = cell(goal.x, goal.z);
   dist[start] = 0; push(heap, { f: 0, c: start });
@@ -97,7 +131,7 @@ function search(start, goal, fullWorld, margin, field) {
     return w;
   };
   // If it already overlaps something, it may move as long as it does not sink any deeper (so it can always back out).
-  const allow = depthAt(start.x, start.z, start.yaw, fullWorld, margin) + 0.001;
+  const allow = depthAt(start.x, start.z, start.yaw, fullWorld, margin, start) + 0.001;
   const h = (x, z, yaw) => Math.max(field(x, z), Math.hypot(goal.x - x, goal.z - z)) + Math.abs(wrap(goal.yaw - yaw)) * 0.8;
   const key = (x, z, yaw) => `${Math.round(x / CELL)},${Math.round(z / CELL)},${((Math.round(yaw / (Math.PI * 2) * HEADINGS) % HEADINGS) + HEADINGS) % HEADINGS}`;
   const first = { x: start.x, z: start.z, yaw: start.yaw, gear: 0, g: 0, f: h(start.x, start.z, start.yaw), parent: null };
@@ -120,7 +154,7 @@ function search(start, goal, fullWorld, margin, field) {
         const k = key(x, z, yaw);
         if (g >= (seen.get(k) ?? Infinity)) continue;
         const mx = (n.x + x) / 2, mz = (n.z + z) / 2;
-        if (depthAt(x, z, yaw, worldAt(x, z), margin) > allow || depthAt(mx, mz, mid, worldAt(mx, mz), margin) > allow) continue;
+        if (depthAt(x, z, yaw, worldAt(x, z), margin, start) > allow || depthAt(mx, mz, mid, worldAt(mx, mz), margin, start) > allow) continue;
         seen.set(k, g);
         push(heap, { x, z, yaw, gear, g, f: g + h(x, z, yaw) * 2, parent: n });
       }
@@ -172,10 +206,10 @@ function pathBlocked(car, plan, others, solids) {
     const yaw = Math.atan2((p.x - q.x) * seg.gear, (p.z - q.z) * seg.gear);
     for (const o of others) {
       // only count it if moving there brings the two cars closer (so pulling away from a touching car is allowed)
-      if (carBodiesOverlapAt(p.x, p.z, yaw, o, o.x, o.z, o.yaw, 0.02)
+      if (carBodiesOverlapAt(p.x, p.z, yaw, o, o.x, o.z, o.yaw, 0.02, bodyOffsets(car))
         && Math.hypot(p.x - o.x, p.z - o.z) < Math.hypot(car.x - o.x, car.z - o.z)) return true;
     }
-    if (carPathHitsCircle({ x: p.x, z: p.z, yaw }, p.x, p.z, yaw, solids, -0.02)) return true;
+    if (carPathHitsCircle({ x: p.x, z: p.z, yaw, bodyOffsets:car.bodyOffsets }, p.x, p.z, yaw, solids, -0.02)) return true;
   }
   return false;
 }
@@ -184,12 +218,31 @@ export function newNav() { return { stallT: 0, cool: 0, ghostT: 0, tries: 0 }; }
 
 // One frame. nav = newNav(); drive = { plan }. world = { props, cars } where cars are all OTHER cars.
 // options: goal { x, z, yaw, tol, yawTol }, plus anything stepDrive takes (maxSpeed, driver, slow, fx).
+// Test the actual step, including the nose and tail during turns. If the
+// player is already touching us, allow retreat without deepening contact.
+function playerClearance(car, player, x, z, yaw) {
+  let nearest = Infinity;
+  const sx = Math.sin(yaw), sz = Math.cos(yaw);
+  const px = Math.sin(player.yaw), pz = Math.cos(player.yaw);
+  for (const a of bodyOffsets(car)) for (const b of bodyOffsets(player)) {
+    const dx = x + sx*a - player.x - px*b, dz = z + sz*a - player.z - pz*b;
+    nearest = Math.min(nearest, dx*dx + dz*dz);
+  }
+  return nearest;
+}
+
 export function driveRival(car, drive, nav, world, dt, options) {
   const { goal, ...opts } = options;
   nav.cool = Math.max(0, nav.cool - dt);
   nav.ghostT = Math.max(0, nav.ghostT - dt);
-  // While ghosting it passes through other cars (never through level props), so it can never freeze.
-  const others = nav.ghostT > 0 ? [] : world.cars;
+  // Recovery may bypass background traffic, never the player.
+  const player = world.player;
+  const others = nav.ghostT > 0 ? (player ? [player] : []) : world.cars;
+  if (player) {
+    const floor = Math.min((2*CAR_BODY_RADIUS + .045)**2,
+      playerClearance(car,player,car.x,car.z,car.yaw));
+    opts.canMove = (x,z,yaw) => playerClearance(car,player,x,z,yaw) >= floor;
+  }
   const blocked = () => pathBlocked(car, drive.plan, others, nav.ghostT > 0 ? [] : world.props);
   const x0 = car.x, z0 = car.z;
   const state = stepDrive(car, drive.plan, dt, { ...opts, blocked });

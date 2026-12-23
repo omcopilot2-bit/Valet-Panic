@@ -1,3 +1,4 @@
+import { ringTexture } from './rings.js';
 // Renderer, scene, camera, DOM references, audio, tuning formulas and small UI helpers (toasts, score pops, bubbles, confetti).
 // This file imports nothing from the other game modules, so it is always evaluated first.
 import * as THREE from 'three';
@@ -31,11 +32,8 @@ scene.background = new THREE.Color('#11293a');
 
 scene.fog = new THREE.FogExp2('#11293a', 0.011);
 
-export const camera = new THREE.OrthographicCamera(-17, 17, 9.56, -9.56, 0.1, 130);
-
-camera.position.set(0, 25, 19);
-
-camera.lookAt(0, 0, -1.7);
+import { overhead as camera } from './camera-framing.js';
+export { camera };
 
 export const clock = new THREE.Timer();
 clock.connect(document);
@@ -51,7 +49,7 @@ export const pointer = new THREE.Vector2();
 export const $ = (sel) => document.querySelector(sel);
 
 export const ui = {
-  time: $('#time'), score: $('#score'), streak: $('#streak'), lives: $('#lives'),
+  time: $('#time'), routeBtn: $('#switchJob'), scoreLabel: $('#scoreLabel'), score: $('#score'), streak: $('#streak'), lives: $('#lives'),
   step: $('#step'), bar: $('#stepBar'), brief: $('#brief'),
   title: $('#objectiveTitle'), text: $('#objectiveText'),
   callLabel: $('#callLabel'), callMain: $('#callMain'),
@@ -109,6 +107,7 @@ const _wp = new THREE.Vector3();
 
 export function worldToScreen(x, z, y = 0.5) {
   const p = _wp.set(x, y, z).project(camera);
+  if (camera.isPerspectiveCamera && (p.z > 1 || p.z < -1)) return { x: -10000, y: -10000, clipped: true };
   const rect = canvas.getBoundingClientRect();
   return { x: rect.left + (p.x + 1) / 2 * rect.width, y: rect.top + (1 - p.y) / 2 * rect.height };
 }
@@ -166,23 +165,79 @@ export function toast(text) {
   G.toastTimer = setTimeout(() => ui.toast.classList.remove('show'), 1800);
 }
 
+// Keep recent rewards separate from chatter and the next playable target.
+let rewardUntil=0;
 export function popScore(text, x, y, color) {
   const el = document.createElement('div');
   el.className = 'score-pop';
   if (color) el.style.color = color;
   el.textContent = text;
-  el.style.left = x + 'px';
-  el.style.top = y + 'px';
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 850);
+  if(G.mode==='rush'){
+    const reward=/^(PERFECT |(QUICK )?HAND-OFF )?\+\d/.test(text);
+    const combo=text.startsWith('COMBO');
+    if(reward){
+      rewardUntil=performance.now()+850;
+      el.classList.add('reward');
+      if(text.startsWith('PERFECT'))el.classList.add('perfect');
+      document.querySelectorAll('.bubble').forEach(b=>b.remove());
+    }
+    const half=el.offsetWidth/2+8;
+    const header=Math.max(ui.brief.getBoundingClientRect().bottom||0,ui.score.getBoundingClientRect().bottom||0);
+    x=Math.max(half,Math.min(innerWidth-half,x));
+    y=Math.max(header+40,Math.min(innerHeight*.68,y-22));
+    if(combo || (!reward && performance.now()<rewardUntil)){
+      x=innerWidth*.5;
+      y=header+30;
+    }
+    if(!reduceMotion && (reward || combo)){
+      const counter=combo?ui.streak:rush.daily?ui.lives:ui.score;
+      const end=counter.getBoundingClientRect();
+      counter.animate?.([{scale:'1'},{scale:'1.17',offset:.38},{scale:'1'}],{duration:270,delay:reward?390:0});
+      if(reward){
+        const spark=document.createElement('div');
+        spark.className='score-spark';
+        spark.style.left=x+'px';
+        spark.style.top=y+'px';
+        document.body.appendChild(spark);
+        const dx=end.left+end.width/2-x,dy=end.top+end.height/2-y;
+        spark.animate?.([{transform:'translate(0,0) scale(.3)',opacity:0},
+          {transform:'translate('+dx*.35+'px,'+(dy*.35-25)+'px)',opacity:1,offset:.4},
+          {transform:'translate('+dx+'px,'+dy+'px) scale(.6)',opacity:0}],{duration:450,easing:'ease-in',fill:'forwards'});
+        setTimeout(()=>spark.remove(),480);
+      }
+    }
+  }
+  el.style.left=x+'px';
+  el.style.top=y+'px';
+  setTimeout(()=>el.remove(),880);
 }
 
 // A little speech bubble that floats up from a spot on the lot.
 export let lastBubble = '';
 export function bubble(text, x, z, y = 2.1, own = false) {
   if (!own) lastBubble = text;
+  if(G.mode==='rush' && performance.now()<rewardUntil)return;
   const s = worldToScreen(x, z, y);
+  // Ambient chatter should never clip at a screen edge or cover the route.
+  if (s.clipped || s.x < 0 || s.x > innerWidth || s.y < 80 || s.y > innerHeight) return;
+  s.x = Math.max(104, Math.min(innerWidth - 104, s.x));
+  const map = document.getElementById('lotMap');
+  if (map && !map.hidden) {
+    const r = map.getBoundingClientRect();
+    if (s.x-100 < r.right && s.y > r.top && s.y-90 < r.bottom) return;
+  }
   const el = document.createElement('div');
+  if(G.mode==='rush'){
+    // Suppress dialogue over the active job, moving valet, brief or controls.
+    const actor=G.activeCar || rush.pl;
+    for(const item of [actor,rush.route,rush.waiting,...rush.calls.map(c=>c.car)]){
+      if(!item)continue;
+      const p=worldToScreen(item.x,item.z,.65);
+      if(Math.abs(p.x-s.x)<128 && Math.abs(p.y-s.y+31)<64)return;
+    }
+    if(s.y<ui.brief.getBoundingClientRect().bottom+80 || s.y>innerHeight*.74)return;
+  }
   el.className = 'bubble';
   el.textContent = text;
   el.style.left = s.x + 'px';
@@ -199,11 +254,11 @@ export function formatTime() {
 export function markTarget(slot, on) {
   if (!slot) return;
   slot.glow.visible = on;
-  slot.glow.material.opacity = on ? 0.8 : 0;
+  slot.glow.material.opacity = on ? 1 : 0;
   if (on) {
-    slot.glow.material.color.set(0xffc247);
+    slot.glow.material.map = ringTexture(0xffc247);
     // The painted ring is ~1.7 units; scale it to match the (more forgiving) parking radius.
-    slot.glow.scale.setScalar(parkRadius() / 1.7 * (1 + Math.sin(performance.now() * 0.005) * 0.04));
+    slot.glow.scale.setScalar(parkRadius() / 1.7);
   }
 }
 
@@ -211,6 +266,11 @@ export function markAllSlots(on) { for (const s of slots) markTarget(s, on); }
 
 export function applyModeHud() {
   const labels = document.querySelectorAll('.metric label');
+  ui.routeBtn.hidden = true;
+  ui.scoreLabel.textContent = 'SHIFT SCORE';
+  ui.scoreLabel.dataset.beaten = '';
+  ui.brief.dataset.job = '';
+  ui.brief.dataset.ready = '';
   if (labels[2]) labels[2].textContent = G.mode === 'rush' ? 'COMBO' : 'STREAK';
   if (labels[3]) labels[3].textContent = G.mode === 'rush' ? 'YOU–RIVAL' : 'STRIKES';
   document.body.dataset.mode = G.mode;

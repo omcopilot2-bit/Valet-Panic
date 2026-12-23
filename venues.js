@@ -3,8 +3,10 @@
 // Tall pieces (towers, mountains) only show on tall / portrait screens,
 // because the camera looks down at the lot; the low strip behind the top row, the lot surface and the lighting carry the look everywhere.
 import * as THREE from 'three';
+import { nightInlay } from './night-inlay.js';
+import { districtSurface } from './district-surfaces.js';
 import { mergeGeometries } from './assets/utils/BufferGeometryUtils.js';
-import { CONE_ALLEY_ROAD, DOOR } from './config.js';
+import { CONE_ALLEY_ROAD, DOOR, reduceMotion } from './config.js';
 import { camera, loader, renderer, scene } from './core.js';
 import { addTextTexture, mat, rig, shell, surf } from './world.js';
 
@@ -12,7 +14,7 @@ import { addTextTexture, mat, rig, shell, surf } from './world.js';
 // lights = [hotel, warm, cool] point lights as [color, intensity]; asphalt.tex is a procedural surface (see lotTexture).
 const VENUES = {
   1: { name: 'Nocturne Hotel', shell: true, bg: '#11293a', fog: ['#11293a', 0.011], exposure: 1.45, hemi: [0xb8dcf0, 0x30444e, 2.0], moon: [0xb2d5db, 2.4, [-12, 22, 12]],
-    lights: [[0xeab96d, 38], [0xf3cb7a, 15], [0x57a5b1, 12]], ground: 0x0f2431, asphalt: { color: 0x35616f, rough: 0.45, metal: 0.12, tex: null } },
+    lights: [[0xeab96d, 38], [0xf3cb7a, 15], [0x57a5b1, 12]], ground: 0x0f2431, asphalt: { color: 0xffffff, rough: 0.63, metal: 0.13, tex: 'nocturne' } },
   2: { name: 'Seaside Resort', shell: false, bg: '#8fd6f2', fog: ['#bfe9f7', 0.005], exposure: 1.05, hemi: [0xffffff, 0xd9c79a, 2.3], moon: [0xfff0d0, 3.0, [-10, 24, 10]],
     lights: [[0xffffff, 0], [0xffffff, 0], [0xffffff, 0]], ground: 0xe3cf9c, asphalt: { color: 0xffffff, rough: 0.8, metal: 0, tex: 'paver' } },
   3: { name: 'Neon Strip Casino', shell: false, bg: '#21172f', fog: ['#21172f', 0.005], exposure: 1.28, hemi: [0xd4c4ff, 0x393246, 2.15], moon: [0xc8b8ff, 2.2, [-12, 22, 12]],
@@ -20,15 +22,15 @@ const VENUES = {
   4: { name: 'Building Site', shell: false, bg: '#e9a86a', fog: ['#d9a066', 0.009], exposure: 1.15, hemi: [0xffe3b8, 0x6a5030, 2.1], moon: [0xffc27a, 2.8, [14, 14, 10]],
     lights: [[0xffb060, 10], [0xffffff, 0], [0xffffff, 0]], ground: 0x696b68, asphalt: { color: 0xe7e2d7, rough: 0.98, metal: 0, tex: 'concrete' } },
   5: { name: 'Grand Opera House', shell: false, bg: '#2a4258', fog: ['#2a4258', 0.008], exposure: 1.5, hemi: [0xb4cadc, 0x3c5262, 2.3], moon: [0xc0d4e8, 2.6, [-12, 22, 12]],
-    lights: [[0xffc27a, 34], [0xffd9a0, 18], [0x5aa0c0, 10]], ground: 0x23384a, asphalt: { color: 0xffffff, rough: 0.15, metal: 0.45, tex: 'wet' } },
+    lights: [[0xffc27a, 34], [0xffd9a0, 18], [0x5aa0c0, 10]], ground: 0x23384a, asphalt: { color: 0xffffff, rough: 0.48, metal: 0.24, tex: 'wet' } },
   6: { name: 'Airport Terminal', shell: false, bg: '#a9c4d6', fog: ['#b6cddb', 0.007], exposure: 1.1, hemi: [0xeef6ff, 0x7d8790, 2.4], moon: [0xffffff, 2.4, [-10, 24, 12]],
     lights: [[0xffffff, 0], [0xffffff, 0], [0xffffff, 0]], ground: 0x6d767d, asphalt: { color: 0xffffff, rough: 0.7, metal: 0, tex: 'concrete' } },
   7: { name: 'Old Town Square', shell: false, bg: '#748398', fog: ['#9aa3a6', 0.007], exposure: 1.3, hemi: [0xffe5c4, 0x5b5146, 2.15], moon: [0xffe1b6, 2.3, [-12, 20, 12]],
     lights: [[0xffc477, 24], [0xffd392, 16], [0xffa66b, 9]], ground: 0x9b8973, asphalt: { color: 0xffffff, rough: 0.94, metal: 0, tex: 'limestone' } },
   8: { name: 'Red Carpet Gala', shell: false, bg: '#311b22', fog: ['#49343b', 0.007], exposure: 1.35, hemi: [0xffe8d0, 0x514249, 2.15], moon: [0xffe8c0, 2.3, [-12, 22, 12]],
-    lights: [[0xffc978, 34], [0xff8a82, 13], [0xffdca0, 14]], ground: 0x4e3e42, asphalt: { color: 0xffffff, rough: 0.36, metal: 0.12, tex: null } },
+    lights: [[0xffc978, 34], [0xff8a82, 13], [0xffdca0, 14]], ground: 0x4e3e42, asphalt: { color: 0xffffff, rough: 0.47, metal: 0.12, tex: null } },
   9: { name: 'Alpine Lodge', shell: false, bg: '#3a5666', fog: ['#4a6676', 0.009], exposure: 1.5, hemi: [0xb4d0dc, 0x40584c, 2.3], moon: [0xc0d8e4, 2.6, [-12, 22, 12]],
-    lights: [[0xffa860, 28], [0xffc080, 14], [0x4a7a8a, 10]], ground: 0xd4e1eb, asphalt: { color: 0xffffff, rough: 0.32, metal: 0, tex: null } },
+    lights: [[0xffa860, 28], [0xffc080, 14], [0x4a7a8a, 10]], ground: 0xd4e1eb, asphalt: { color: 0xffffff, rough: 0.43, metal: 0, tex: null } },
   10: { name: 'Skyline Rooftop', shell: true, bg: '#14224a', fog: ['#14224a', 0.007], exposure: 1.5, hemi: [0xbcd0ff, 0x34407a, 2.2], moon: [0xd0dcff, 2.6, [-12, 22, 12]],
     lights: [[0xeab96d, 40], [0xff9ad0, 16], [0x6aa8ff, 14]], ground: 0x1e2c60, asphalt: { color: 0xffffff, rough: 0.72, metal: 0, tex: null } },
 };
@@ -94,7 +96,8 @@ function batchStaticMeshes(group) {
       : sourceMaterial.uuid;
     // Normalize standard attributes below so compatible primitive shapes share
     // one static batch instead of fragmenting by geometry attribute layout.
-    const key = `${materialKey}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${bakeColor ? 1 : 0}`;
+    // Non-indexed snowbank facets must be merged separately from indexed props.
+    const key = `${materialKey}|${!!o.geometry.index}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${bakeColor ? 1 : 0}`;
     let batch = batches.get(key);
     if (!batch) {
       batch = { material: sourceMaterial, bakeColor, castShadow: o.castShadow, receiveShadow: o.receiveShadow, sources: [], geometries: [] };
@@ -252,8 +255,10 @@ function sign(x, y, z, w, h, text, color, bg, border) {
 }
 
 function commercialBuilding(name, x, z, targetHeight, rotation = 0) {
+  // A late GLB must not appear in a different shift after a fast restart.
+  const owner = root;
   const addModel = (source) => {
-    if (!root) return;
+    if (!root || root !== owner) return;
     const model = source.clone(true);
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
@@ -322,6 +327,183 @@ function lamp(x, z, h, color, size = 3) {
 }
 // Dress the blue perimeter strips outside the paved parking lot. These pieces
 // sit beyond the lot edge so the parking apron itself stays visually open.
+// Painted in lot coordinates, with a single surface map per venue.
+// These marks stay flat and never participate in collisions or job selection.
+function forecourtTexture(resort) {
+  const canvas=document.createElement('canvas');
+  canvas.width=1024; canvas.height=768;
+  const c=canvas.getContext('2d');
+  c.scale(canvas.width/31,canvas.height/22);
+  c.translate(15.5,12);
+  let seed=7291;
+  const random=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296);
+  const rect=(color,x,z,w,d)=>{c.fillStyle=color;c.fillRect(x,z,w,d);};
+  const line=(color,width,...pts)=>{
+    c.beginPath();
+    pts.forEach(([x,z],i)=>i?c.lineTo(x,z):c.moveTo(x,z));
+    c.lineWidth=width;c.strokeStyle=color;c.stroke();
+  };
+  const light=(x,z,r,color)=>{
+    const g=c.createRadialGradient(x,z,0,x,z,r);
+    g.addColorStop(0,color);g.addColorStop(1,'transparent');
+    rect(g,x-r,z-r,r*2,r*2);
+  };
+  const edge=resort?'#006573':'#b68a51';
+  const trim=resort?'#fff1ce':'#d1a568';
+  const stone=resort?['#b89877','#bda482','#bca07f','#b89d7e']:['#223048','#202f45','#1e2d42','#212f44'];
+  rect(resort?'#877358':'#142133',-16,-12,32,23);
+  const step=resort?1:1.5;
+  for(let j=0;j<22/step;j++) for(let i=-9;i<=8;i++){
+    const x=(i+(j%2)*.5)*step*2,z=j*step-12;
+    rect(stone[Math.floor(random()*stone.length)],x,z,step*2-.027,step-.027);
+    rect('#ffffff0b',x,z,step*2-.03,.042);
+  }
+  for(let i=0;i<27000;i++) rect(i%2?'#ffffff12':'#00000011',random()*31-15.5,random()*22-12,.035,.035);
+  // Paired service aprons leave an unpainted lane between the two curbs.
+  for(const side of [-1,1]){
+    c.save();c.scale(side,1);
+    rect(resort?'#87562c1a':'#050a1938',7.45,4.05,7.55,4.23);
+    for(const z of [4.05,8.28]){
+      rect(edge,7.45,z,7.5,.058);
+      line(edge,.045,[7.45,z],[7.19,z+.1],[7.45,z+.17]);
+      rect(edge,7.45,z+.14,7.5,.025);
+    }
+    for(const z of [-2.3,4.2]) light(13.55,z,1.65,'#000000ac');
+    for(const z of [-7,-5.4,-3.8]) light(12.3,z,.58,'#00000090');
+    rect(edge,14.32,-10,.4,20);
+    for(let i=0;i<39;i++) rect(trim,14.39,i*.5-10,.26,.26);
+    if(resort) {
+      // Beach palms cast a deliberately soft silhouette over the paving.
+      c.save();c.translate(12.8,-3.2);c.rotate(side*.6);
+      c.globalAlpha=.21;
+      for(let i=0;i<8;i++){
+        c.rotate(.7854);
+        c.beginPath(); c.moveTo(0,0);
+        c.bezierCurveTo(1.3,-.64,2.8,-.64,4.1,.48);
+        for(let k=8;k>0;k--){
+          const x=k*.45, y=.48-.15*(9-k);
+          c.lineTo(x,y+.59);c.lineTo(x-.19,y+.22);
+        }
+        c.closePath();c.fillStyle='#193c43';c.fill();
+      }
+      c.restore();
+    } else {
+      light(0,-6.9,3.6,'#ffae5438');
+      light(6.4,-6.85,4.5,'#ffb35770');
+      light(13,-.15,3.2,'#ffa44242');
+      light(9,7.4,4.5,'#357fc136');
+      for(let j=0;j<3;j++) line(edge,.046,[14.1-j*.15,8.57],[13.4-j*.15,9.28],[10,9.28]);
+    }
+    c.restore();
+  }
+  // Custom inlaid nameplate in the open foreground.
+  c.save();c.translate(0,6.4);
+  c.globalAlpha=resort ? .9 : .81;
+  for(const side of [-1,1]){
+    c.save();c.scale(side,1);
+    for(let j=0;j<3;j++) line(edge,.048,[1.04+j*.16,-.45+j*.18],[3.7-j*.28,-.45+j*.18],[4-j*.28,-.72+j*.18],[5.5-j*.42,-.72+j*.18]);
+    c.restore();
+  }
+  if(resort){
+    c.fillStyle='#d54b31';c.beginPath();c.arc(0,-.46,.56,Math.PI,2*Math.PI);c.fill();
+    for(let j=0;j<3;j++){
+      c.beginPath();c.moveTo(-.85,j*.16-.4);c.bezierCurveTo(-.2,j*.16-.75,.2,j*.16-.07,.85,j*.16-.4);
+      c.strokeStyle=edge;c.lineWidth=.09;c.stroke();
+    }
+  }else{
+    line(edge,.055,[0,-1.24],[.87,-.4],[0,.42],[-.87,-.4],[0,-1.24]);
+    c.font='bold .97px Georgia';c.textAlign='center';c.fillStyle=trim;c.fillText('N',0,-.08);
+  }
+  c.fillStyle=edge;c.font=resort?'bold .55px Arial':'.59px Georgia';c.textAlign='center';
+  c.fillText(resort?'S E A S I D E':'N O C T U R N E',0,1.16);
+  c.restore();
+  // The curb mosaic sits below the steering controls.
+  rect(edge,-15,8.89,30,.05);
+  if(resort){
+    rect(edge,-15,8.99,30,.49);
+    for(let i=-30;i<30;i++){
+      rect(i%2?'#28aca5':'#16888e',i*.5,9,.47,.45);
+      line(trim,.072,[i*.5,9.29],[i*.5+.25,9.12],[i*.5+.5,9.29]);
+    }
+  }else rect(edge,-15,9.1,30,.03);
+  const map=new THREE.CanvasTexture(canvas);
+  map.colorSpace=THREE.SRGBColorSpace;
+  map.anisotropy=4;
+  return map;
+}
+// Keep the scenery on the fixed threshold and outside the two driveways.
+function dressForecourt(resort) {
+  const trim=M(resort?0xf8edcf:0xc39753);
+  const base=M(resort?0x087880:0x142032);
+  const leaf=M(resort?0x15955e:0x137053);
+  const flower=M(resort?0xf3453c:0xf1c371);
+  const lamp=E(resort?0xffdf94:0xffba58,.86);
+  for(const side of [-1,1]){
+    const x=side*6.45;
+    // Shaded facade wings, facing the camera, outside the upper parking row.
+    box(x,.28,-7.73,3.12,.53,1.04,base);
+    box(x,.58,-7.73,3.18,.09,1.09,trim);
+    for(let i=-3;i<=3;i++){
+      ball(x+i*.42,.81,-7.75,.33,leaf,1,.87,1.3);
+      ball(x+i*.42,.99,-7.53,.105,flower);
+    }
+    for(const dx of [-1.54,1.54]){
+      box(x+dx,.96,-7.74,.22,.86,.22,trim);
+      box(x+dx,1.44,-7.74,.33,.41,.33,lamp);
+      box(x+dx,1.7,-7.74,.42,.08,.42,base);
+      if(!resort) glow(x+dx,1.45,-7.47,2.75,0xffbc55,.52);
+    }
+    if(resort){
+      palm(16.65*side,-3.8,3.55);
+      palm(17.45*side,3.2,3.1);
+      // Alternating triangular panels on a low beach parasol.
+      cyl(side*16.6,1,.3,.05,.06,2,trim);
+      for(let i=0;i<12;i++){
+        const geo=new THREE.CylinderGeometry(.04,1.4,.55,1,1,true,i*Math.PI/6,Math.PI/6);
+        put(new THREE.Mesh(geo,i%2?trim:flower),side*16.6,2,.3);
+      }
+    }else{
+      // Brass luggage cart with a curved rail, wheels and stacked cases.
+      const tx=side*16.13;
+      for(const dx of [-.57,.57]){
+        ball(tx+dx,.15,-5.48,.16,base);
+        cyl(tx+dx,.97,-5.48,.042,.042,1.36,trim,8);
+      }
+      box(tx,.29,-5.48,1.39,.12,.78,trim);
+      put(new THREE.Mesh(new THREE.TorusGeometry(.57,.047,6,14,Math.PI),trim),tx,1.65,-5.48);
+      box(tx,.6,-5.48,1,.54,.65,M(0x91372b));
+      box(tx-.11,1.06,-5.48,.74,.38,.55,M(0xcd7234));
+      for(const dx of [-.3,.3])box(tx+dx,.6,-5.48,.055,.55,.67,trim);
+      ball(tx,2.3,-5.48,.096,lamp);
+    }
+  }
+  if(!resort){
+    // A lit key desk beside the entrance lane, beyond the playable curb.
+    box(-15.98,.55,.64,1.32,1.08,2.52,base);
+    box(-15.98,1.1,.64,1.44,.1,2.64,trim);
+    for(const z of [-.48,1.76]) cyl(-16.46,1.63,z,.048,.048,1.24,trim,8);
+    box(-15.98,2.29,.64,1.59,.14,2.82,trim);
+    box(-15.98,2.39,.64,1.52,.12,2.74,base);
+    for(const z of [-.54,1.82]){
+      ball(-15.38,2.5,z,.12,lamp);
+      glow(-15.38,2.5,z,1.5,0xffba50,.42);
+    }
+    const label=sign(-15.98,2.47,.64,2.45,.9,'VALET','#ffdfa1','#142032','#c39753');
+    label.rotation.set(-Math.PI/2,0,Math.PI/2);
+  }
+  for(let i=0;i<3;i++)box(0,.11+i*.09,-7.42-i*.34,8.8-i*.48,.15,.34,i===1?trim:base);
+  if(resort){
+    for(let i=-8;i<=8;i++){
+      const cloth=i%2?trim:base;
+      box(i*.52,1.35,-8.2,.52,.12,1.6,cloth).rotation.x=.28;
+      box(i*.52,1.03,-7.44,.52,.26,.08,cloth);
+    }
+  }else{
+    box(0,.4,-7.95,3.02,.08,1.94,M(0x82142b));
+    for(const side of [-1,1])box(side*1.4,.45,-7.95,.062,.025,1.94,trim);
+  }
+}
+
 function nocturneSideDressing() {
   const brass = M(0x78623c, 0.36, 0.7);
   const dark = M(0x17272b, 0.48, 0.45);
@@ -344,10 +526,13 @@ function nocturneSideDressing() {
 }
 function palm(x, z, h = 4.2) {
   const t = cyl(x, h / 2, z, 0.12, 0.2, h, M(0x8a6a44, 0.9), 8);
+  for(let j=0;j<5;j++) cyl(x-.04*j,h*(.12+j*.17),z,.22-j*.012,.18-j*.012,.11,M(0x68492e),8);
   t.rotation.z = 0.05;
   for (let i = 0; i < 6; i++) {
     const a = i / 6 * Math.PI * 2;
-    const l = ball(x + Math.cos(a) * 0.9, h - 0.25, z + Math.sin(a) * 0.9, 0.55, M(0x2f9a4a, 0.8), 2.0, 0.12, 0.6);
+    const l = ball(x + Math.cos(a) * 0.9, h - 0.25, z + Math.sin(a) * 0.9, 0.55, M(i%2?0x138653:0x107557, 0.8), 2.0, 0.19, 0.65);
+    l.rotation.order='YXZ';
+    l.rotation.z=-.29;
     l.rotation.y = -a;
   }
   ball(x, h, z, 0.2, M(0x5a3a22));
@@ -373,7 +558,7 @@ function glowTexture() {
 }
 
 /* ---------- lot surfaces ---------- */
-const PERIOD = { paver: 8, neon: 8, casino: 8, dirt: 10, wet: 10, concrete: 8, cobble: 8, limestone: 14, gravel: 8, rooftop: 8 };
+const PERIOD = { paver: 8, neon: 8, casino: 8, dirt: 10, wet: 10, concrete: 8, cobble: 8, limestone: 14, gravel: 8, rooftop: 8, sand: 4 };
 
 function lotTexture(kind, surfaceWidth = 31, surfaceDepth = 22) {
   const can = document.createElement('canvas');
@@ -422,6 +607,14 @@ function lotTexture(kind, surfaceWidth = 31, surfaceDepth = 22) {
       blobs(0, '#000', 0, 1, 2);
       c.globalAlpha = 0.35; c.fillStyle = '#5b4529'; c.fillRect(60, 0, 22, 256); c.fillRect(150, 0, 22, 256); c.globalAlpha = 1;
       blobs(3, '#6f8795', 0.5, 14, 26);
+      break;
+    case 'sand':
+      // Fine, warm beach sand for the ground plane outside the paved lot.
+      // It is a single small repeat texture, so it adds no geometry or draw calls.
+      fill('#d9bf88');
+      blobs(8, '#f2dfad', 0.12, 12, 34);
+      speck(2300, ['#c9ad73', '#e9d39f', '#d1b77f', '#e4cc95'], 1);
+      speck(360, ['#c5a96f', '#e9d49e', '#d2b77c'], 2);
       break;
     case 'wet':
       fill('#4a5d6c'); speck(700, ['#566b7b', '#3e505d'], 2); blobs(14, '#8fb4cc', 0.1, 14, 34);
@@ -490,6 +683,13 @@ function venueSurfaceMap(folder, name, repeatX, repeatY, onLoad, color = false) 
 
 /* ---------- the venues ---------- */
 function seaside() {
+  // The camera framing shows blue beyond the shared ground plane at the left
+  // and right of the lot. Put dedicated sand panels in those visible margins;
+  // the shared static-mesh pass combines both panels into one draw call.
+  const sandMap = lotTexture('sand', 28, 52);
+  const sand = new THREE.MeshStandardMaterial({ map: sandMap, color: 0xffffff, roughness: 0.98, metalness: 0 });
+  flatPlane(-29.3, -0.18, -1, 28, 52, sand);
+  flatPlane(29.3, -0.18, -1, 28, 52, sand);
   box(0, -0.2, -34, 140, 0.1, 26, M(0x2db4d8, 0.15, 0.1), false);   // the sea, seen on tall screens
   box(0, 2.0, -12.6, 27, 4.0, 4.4, M(0xf6efe0, 0.6));
   facade(0, 2.7, -10.38, 26, 1.8, 13, 2, { bg: '#2a7090', lit: '#c8ecff', p: 0.85, seed: 2 });
@@ -503,6 +703,148 @@ function seaside() {
   }
   [0xff6b5e, 0xffc247, 0x5ee6a8, 0x6cc8ff].forEach((c, i) => { const b = box(-7.6 + i * 0.45, 1.1, -10.1, 0.3, 2.1, 0.08, M(c, 0.4)); b.rotation.z = 0.08 * (i - 1.5); });
   entrance(-10.36);
+}
+
+// Static scenery stays on the outer pavement and behind the parking rows.
+function nightDetails(id) {
+  const inlay=flatPlane(0,-.068,-1,31,22,new THREE.MeshBasicMaterial({
+    map:nightInlay(id),transparent:true,depthWrite:false,toneMapped:false
+  }));
+  inlay.name='night-inlay-'+id;
+  inlay.renderOrder=-2;
+  inlay.userData.staticBatchExclude=true;
+  const gold=M(0xbd8b42), ebony=M(0x131125), light=E(0xffce83,1.1);
+  for(const s of [-1,1]){
+    if(id===3){
+      const color=s<0?0xff3cac:0x28d9fc;
+      const neon=E(color,1.35);
+      for(const z of [-5.6,-.8,3.7,7.8]){
+        const x=s*15.85;
+        cyl(x,.36,z,.51,.69,.72,ebony,8);
+        for(let i=0;i<4;i++)cyl(x,.83+i*.17,z,.5,.5,.155,i%2?neon:ebony,8);
+        // Tilted dice frame the forecourt. The pips face up at the arcade camera.
+        const die=box(x,2.11,z,1.18,1.18,1.18,M(s<0?0xae125d:0x065080));
+        die.rotation.y=.23*s;
+        for(let k=-1;k<=1;k++)for(let j=-1;j<=1;j++){
+          if(s<0 ? Math.abs(k)!==Math.abs(j) : k===0) continue;
+          cyl(x+k*.31+j*.074*s,2.715,z+j*.31-k*.074*s,.096,.096,.035,light,10);
+        }
+        glow(x,1.58,z,2.8,color,.43);
+      }
+      for(let k=0;k<4;k++){
+        const x=s*(1.35+k*2.87);
+        box(x,.48,-8.38,2.76,.84,.96,ebony);
+        box(x,.92,-8.38,2.78,.08,.98,neon);
+        for(let j=-2;j<=2;j++)ball(x+j*.55,.53,-7.85,.11,light);
+      }
+    }
+    if(id===5){
+      const velvet=M(0x740e27);
+      for(const x of [s*3.85,s*7.42,s*12.93]){
+        box(x,.45,-8.28,3.27,.94,1.07,velvet);
+        for(let k=-3;k<=3;k++)cyl(x+k*.445,.88,-7.8,.22,.23,1.56,k%2?velvet:M(0x991133),10);
+        box(x,1.69,-7.9,3.24,.12,.61,gold);
+        for(let k=-3;k<=3;k++)ball(x+k*.44,1.75,-7.66,.095,light);
+      }
+      for(const z of [-5.43,.7,4.66]){
+        const x=s*15.9;
+        box(x,.24,z,1.08,.45,1.22,ebony);
+        const fixture=cyl(x,.89,z,.49,.36,1,ebony);
+        fixture.rotation.z=s*.54;
+        const lens=cyl(x-s*.27,1.34,z,.41,.41,.06,light);
+        lens.rotation.z=s*.54;
+        glow(x-s*.35,1.39,z,2.8,0xffc772,.7);
+      }
+    }
+    if(id===8 || id===5){
+      // Press and audience silhouettes live outside the playable curbs.
+      flatPlane(17.3*s,-.19,-.6,4.2,21,id===8?M(0x132b27):M(0x23213b));
+      for(let k=0;k<6;k++){
+        const z=-5.14+k*1.97;
+        const x=s*(id===8?16:17.36);
+        const fabric=[M(0x32174b),ebony,M(0x167668),M(0x8f203d)][k%4];
+        const skin=[M(0xb76845),M(0xf2b177),M(0x78442e)][k%3];
+        cyl(x,.58,z,.29,.41,1.09,fabric,8);
+        ball(x,1.34,z,.246,skin);
+        ball(x+s*.058,1.48,z,.25,k%2?ebony:M(0x613221),1,.65,1);
+        if(id===5)for(const dz of [-.23,.23])ball(x-s*.15,.98,z+dz,.115,fabric,1.66,1,1);
+        if(id===8){
+          for(const dz of [-.21,.21])ball(x-s*.22,1.02,z+dz,.115,fabric,2,1,1);
+          box(x-s*.42,1.25,z,.26,.36,.49,ebony);
+          cyl(x-s*.63,1.27,z,.15,.13,.27,M(0x374052),10).rotation.z=Math.PI/2;
+          box(x-s*.43,1.56,z,.13,.13,.24,light);
+        }
+      }
+      for(const z of [-6.1,-3.3,-.5,2.3,5.1]){
+        const x=s*(id===8?15.28:16.78);
+        cyl(x,.43,z,.053,.08,.86,gold,8);
+        ball(x,.9,z,.136,gold);
+        if(z<5)for(const dir of [-1,1]){
+          box(x,.69,z+1.4+dir*.7,.097,.085,1.42,M(0x94123d)).rotation.x=-dir*.18;
+        }
+      }
+    }
+    if(id===8){
+      for(const x of [s*2.5,s*6.54,s*12.95]){
+        box(x,.27,-8.45,3.63,.38,1.16,ebony);
+        box(x,.51,-8.45,3.65,.12,1.17,gold);
+        for(let k=-4;k<=4;k++){
+          ball(x+k*.388,.82,-8.38,.328,M(0x10533c));
+          ball(x+k*.388,1.06,-8.23,.139,k%2?M(0xffe4b2):M(0xd64266));
+        }
+        glow(x,1.19,-8.17,2.5,0xffc157,.33);
+      }
+    }
+    if(id===9){
+      const snow=M(0xc1def5), timber=M(0x663820);
+      for(let k=0;k<23;k++){
+        const z=k*.95-10;
+        const h=.54+.22*Math.sin(k*1.7);
+        const bank=put(new THREE.Mesh(new THREE.IcosahedronGeometry(1,1),snow),s*(16.56+.21*Math.cos(k*2)),.02,z);
+        bank.scale.set(1.42+.23*Math.sin(k),h,1.41);
+      }
+      for(const z of [-6.3,.11,5.92,8.49]){
+        const x=s*15.41;
+        cyl(x,.86,z,.11,.13,1.86,timber,8);
+        box(x,1.96,z,.41,.68,.41,light);
+        cone(x,2.45,z,.54,.41,timber,4);
+        cone(x,2.57,z,.45,.36,snow,4);
+        glow(x,2.02,z,3.7,0xff9f3c,.9);
+      }
+      for(let k=0;k<4;k++){
+        const x=s*(1.21+k*2.24);
+        box(x,.69,-8.54,2.21,1.44,1.25,timber);
+        for(let j=-1;j<=1;j++)box(x+j*.54,.83,-7.88,.47,.72,.09,light);
+        box(x,1.5,-8.54,2.25,.19,1.53,snow);
+        glow(x,1,-7.72,2.6,0xff8e37,.51);
+      }
+    }
+  }
+}
+
+// A single points draw for the entire snowfall. Positions are deterministic so
+// ambient effects never consume the random sequence used by guest arrivals.
+function flurries(){
+  if(reduceMotion)return;
+  const count=112, positions=new Float32Array(count*3);
+  const geometry=new THREE.BufferGeometry();
+  const attr=new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position',attr);
+  const flakes=put(new THREE.Points(geometry,new THREE.PointsMaterial({
+    color:0xf2faff,transparent:true,opacity:.68,size:2.1,sizeAttenuation:false,depthWrite:false
+  })),0,0,0);
+  flakes.name='alpine-snow';
+  flakes.frustumCulled=false;
+  tick=()=>{
+    for(let i=0;i<count;i++){
+      const x=((i*19.331+T*.61)%36)-18;
+      const y=8-((i*4.23+T*(1.52+i%5*.2))%8);
+      const z=((i*13.57)%22)-11;
+      attr.setXYZ(i,x+.16*Math.sin(T+i),y,z);
+    }
+    attr.needsUpdate=true;
+  };
+  tick();
 }
 
 function casino() {
@@ -527,10 +869,136 @@ function casino() {
     box(x, h + 0.1, -23.5, 3.5, 0.2, 2.5, i % 2 ? cyan : pink, false);
   }
   tick = () => {
-    lucky.material.color.setScalar(Math.sin(T * 23) > 0.92 ? 0.55 : 1);
+    if(reduceMotion)return;
+    lucky.material.color.setScalar(.94+.06*Math.sin(T*1.5));
     pink.emissiveIntensity = 1.1 + 0.25 * Math.sin(T * 3);
     cyan.emissiveIntensity = 1.0 + 0.22 * Math.sin(T * 3 + 2);
   };
+}
+
+// Arcade sees the first metre of the entrance and the two outer aprons.
+// Keep all new props beyond the walkable lot and clear of the service roads.
+function districtDetails(id) {
+  const brass=M(0xb07a39), ink=M(0x163049), ivory=M(0xefe1bd);
+  const leaf=M(0x157454), dark=M(0x163a38), red=M(0xb13228);
+  const steel=M(0x465468), amber=M(0xff9712);
+  const yellow=E(0xffad38,.92);
+  function flowerBox(x,z,base,bloom) {
+    box(x,.28,z,2.84,.52,.83,base);
+    box(x,.56,z,2.91,.07,.9,brass);
+    for(let k=-3;k<=3;k++){
+      ball(x+k*.39,.72,z,.34,k%2?dark:leaf,1,1.02,1.15);
+      ball(x+k*.39,.94,z+.16,.127,bloom);
+      ball(x+k*.39+.11,.94,z-.11,.092,bloom);
+    }
+  }
+  for(const s of [-1,1]){
+    if(id===4){
+      // Trestle barriers and a pair of warning lamps at each end.
+      for(const x of [s*3.1,s*7.98]){
+        for(const dx of [-2.18,2.18]){
+          box(x+dx,.57,-8.24,.18,1.12,.18,steel);
+          box(x+dx,.1,-8.24,.47,.18,.8,steel);
+          cyl(x+dx,1.37,-8.24,.19,.22,.37,yellow,8);
+          glow(x+dx,1.52,-8.2,1.46,0xff9811,.7);
+        }
+        box(x,.89,-8.24,4.85,.71,.32,ink);
+        for(let i=-3;i<=3;i++) box(x+i*.64,.89,-8.05,.32,.74,.09,amber).rotation.z=-.42;
+      }
+      // Stacked pipes on dunnage, outside the turning loop.
+      for(let k=0;k<3;k++) cyl(s*18.66,.33+k*.1,2+k*.78,.36,.36,2.7,steel,10).rotation.z=Math.PI/2;
+      for(const z of [-5.8,-.22]){
+        box(s*14.91,.41,z,.28,.8,2.23,steel);
+        for(let k=-2;k<=2;k++) box(s*14.91,.85,z+.44*k,.3,.08,.22,amber);
+        cyl(s*14.91,1.08,z,.14,.2,.4,yellow,8);
+      }
+    }
+    if(id===6){
+      const glass=M(0x17486c);
+      for(let k=0;k<6;k++){
+        const x=s*(1.03+k*2.14);
+        box(x,1.4,-8.76,2.11,2.75,.22,glass);
+        box(x,1.46,-8.62,1.84,2.24,.075,M(k%2?0x4796bf:0x6db1ca));
+        box(x,.7,-8.56,1.8,.075,.09,ivory);
+      }
+      // Make the two directional panels readable beneath the top HUD.
+      const panel=sign(s*6.65,.51,-7.85,4.42,.91,s<0?'A   DEPARTURES':'B   ARRIVALS',
+        s<0?'#ffcf53':'#76ffdf','#102c4b','#6394ba');
+      panel.rotation.x=-1.04;
+      flatPlane(s*17.64,-.21,0,4.8,22,M(0x637a85));
+      for(const z of [-3.45,4.81]){
+        const x=s*15.94;
+        flatPlane(x+.13,-.178,z+.15,1.42,2,M(0x364756));
+        box(x,.34,z,1.24,.13,1.93,steel);
+        for(const dz of [-.65,.65]) for(const dx of [-.48,.48]){
+          cyl(x+dx,.17,z+dz,.18,.18,.125,ink,8).rotation.z=Math.PI/2;
+        }
+        for(let k=0;k<3;k++){
+          const p=z-.59+k*.6;
+          box(x,.73,p,1,.7,.53,[red,amber,glass][k]);
+          box(x,1.11,p,.3,.08,.12,ink);
+          for(const dx of [-.36,.36])box(x+dx,.74,p,.048,.72,.54,ivory);
+        }
+      }
+    }
+    if(id===7){
+      for(const x of [s*4.05,s*11.28]){
+        const cloth=x*s>8?dark:red;
+        for(let k=-4;k<=4;k++){
+          const dx=x+k*.49;
+          box(dx,1.63,-8.59,.49,.13,1.64,k%2?cloth:ivory).rotation.x=.3;
+          box(dx,1.27,-7.82,.49,.28,.1,k%2?cloth:ivory);
+        }
+        flowerBox(x,-8.14,M(0x74352b),M(0xff5972));
+      }
+      for(const z of [-4.37,1.18,4.6]){
+        const x=s*16.45;
+        cyl(x+.17,-.205,z+.16,.87,.87,.02,M(0x776458),14);
+        cyl(x,.41,z,.09,.16,.87,brass,8);
+        cyl(x,.9,z,.84,.84,.12,ivory,14);
+        cyl(x,1.1,z,.14,.1,.27,red,8);
+        ball(x,1.28,z,.22,leaf);
+        for(const dz of [-1.13,1.13]){
+          box(x,.46,z+dz,.69,.14,.6,dark);
+          box(x,.78,z+dz*1.23,.7,.58,.09,dark);
+          for(const dx of [-.25,.25])box(x+dx,.24,z+dz,.09,.47,.09,brass);
+        }
+      }
+      for(const z of [-6.4,2.86]){
+        const x=s*15.46;
+        cyl(x,1.17,z,.06,.1,2.34,dark);
+        box(x,2.45,z,.39,.59,.39,yellow);
+        cone(x,2.94,z,.48,.39,dark,4);
+        glow(x,2.49,z,1.92,0xffca77,.54);
+      }
+    }
+    if(id===10){
+      const neon=E(s<0?0xff488f:0x40cfff,1.2);
+      const tint=s<0?0xf73592:0x32c6ff;
+      for(let j=0;j<6;j++){
+        const z=-7.45+2.96*j;
+        box(s*15.46,.48,z,.19,.78,2.81,ink);
+        box(s*15.46,.93,z,.155,.11,2.79,neon);
+        glow(s*15.41,.97,z,2.06,tint,.4);
+      }
+      for(const x of [s*2.08,s*5.39,s*12.94]){
+        flowerBox(x,-8.21,ink,neon);
+        box(x,.63,-7.74,2.87,.046,.05,neon);
+      }
+      for(const z of [-3.04,6.17]){
+        const x=s*15.98;
+        cyl(x,.39,z,.44,.33,.76,ink,8);
+        cyl(x,.8,z,.445,.45,.09,neon,8);
+        cone(x,1.5,z,.64,1.96,dark,9);
+        cone(x,2.13,z,.5,1.61,leaf,9);
+      }
+      for(let i=0;i<8;i++){
+        const x=s*(.96+i*1.87);
+        box(x,.32,9.73,1.76,.24,.25,ink);
+        box(x,.48,9.73,1.7,.065,.18,neon);
+      }
+    }
+  }
 }
 
 function buildingSite() {
@@ -590,7 +1058,7 @@ function buildingSite() {
     for (let z = -10.5; z <= 12; z += 3.5) {
       box(roadX, -0.23, z, 0.08, 0.018, 1.2, roadPaint, false);
     }
-    for (const z of [-7, -1, 5, 11]) {
+    for (const z of [-7, -1, 7, 11]) {
       pine(side * 18.6, z, 3.8);
     }
   }
@@ -659,6 +1127,25 @@ function airport() {
 
   cyl(-12.5, 5.5, -15, 0.9, 1.2, 11, M(0xdde3e8, 0.5));   // control tower and jet: visible on tall screens
   box(-12.5, 11.4, -15, 3, 1.5, 3, M(0x6fa8c8, 0.2, 0.6, { emissive: 0x335a70, emissiveIntensity: 0.5 }));
+  if (!reduceMotion) {
+    // A single translucent flyover on the floor, underneath all painted bays.
+    const silhouette = new THREE.Shape();
+    const outline = [[0,-3],[.3,-2.5],[.34,-1],[3,.55],[3,1],[.3,.35],[.22,1.96],[1,2.65],[1,2.93],[0,2.64]];
+    silhouette.moveTo(...outline[0]);
+    for(const [x,z] of outline.slice(1)) silhouette.lineTo(x,z);
+    for(const [x,z] of outline.slice(0,-1).reverse()) silhouette.lineTo(-x,z);
+    const shadow = put(new THREE.Mesh(new THREE.ShapeGeometry(silhouette),
+      new THREE.MeshBasicMaterial({color:0x0b1731,side:THREE.DoubleSide,transparent:true,depthWrite:false,opacity:.105})),0,-.055,0);
+    shadow.name='terminal-flyover';
+    shadow.rotation.set(-Math.PI/2,0,Math.atan2(10.5,-5));
+    shadow.userData.staticBatchExclude=true;
+    shadow.visible=false;
+    tick=()=>{
+      const t=(T+19)%34;
+      shadow.visible=t<4;
+      if(shadow.visible)shadow.position.set(-21+10.5*t,-.055,10-5*t);
+    };
+  }
   const jet = new THREE.Group();
   jet.position.set(6, 1.5, -17.5);
   root.add(jet);
@@ -821,8 +1308,8 @@ function gala() {
   for (const x of [-13.5, -6.5, 6.5, 13.5]) cyl(x, 3.2, -9.7, 0.28, 0.3, 6.4, gold);
   box(0, 6.4, -9.8, 24.4, 0.35, 0.6, gold);
   box(0, 0.25, -9.8, 24.4, 0.3, 0.6, gold);
-  sign(0, 5.0, -9.6, 9, 1.7, 'THE GALA', '#ffe08a', '#2a0c12', '#d6b674');
-  const carpet = M(0xa0122a, 0.9);
+  sign(0, 5.0, -9.6, 9, 1.7, 'THE GALA', '#ffe08a', '#0b3229', '#d6b674');
+  const carpet = M(0x104737, 0.9);
   const velvet = M(0x8e182e, 0.72);
   flatPlane(0, 0.03, -8.5, 28, 1.4, carpet);
   box(0, 0.04, -7.78, 28, 0.03, 0.08, gold, false);
@@ -868,7 +1355,7 @@ function gala() {
     o.userData.staticBatchExclude = true;
     beams.push(o);
   }
-  tick = () => beams.forEach((b, i) => { b.rotation.z = b.userData.base + Math.sin(T * 0.7 + i * 2) * 0.28; b.rotation.x = Math.sin(T * 0.5 + i) * 0.15; });
+  if(!reduceMotion) tick = () => beams.forEach((b, i) => { b.rotation.z = b.userData.base + Math.sin(T * 0.7 + i * 2) * 0.28; b.rotation.x = Math.sin(T * 0.5 + i) * 0.15; });
 }
 
 function lodge() {
@@ -880,12 +1367,10 @@ function lodge() {
   box(-6, 6.3, -12.6, 1, 3, 1, M(0x6a6a66, 0.9));
   sign(-1, 3.5, -9.1, 4, 0.8, 'ALPINE LODGE', '#ffe3b0', '#3a2414', '#d6b674');
   entrance(-10.18);
-  const snow = M(0xdce8f0, 0.94);
-  for (const side of [-1, 1]) {
-    for (const [z, sx, sz] of [[-6.5, 1.5, 0.8], [-1.4, 2.0, 0.75], [4.1, 1.7, 0.9], [8.7, 2.1, 0.7]]) {
-      const drift = ball(side * 17.7, 0.08, z, 1, snow, sx, 0.42, sz);
-      drift.rotation.y = side * 0.18;
-    }
+  flurries();
+  const snow = M(0xcce1f2, .94);
+  for(const [x,z,h] of [[-16.3,-4,4.4],[16.3,-2,4.6],[-16.3,3,4.8],[16.3,4.5,4.4]]){
+    for(let i=0;i<3;i++)cone(x,.6+h*(.36+i*.26),z,.98-i*.236,h*.36,snow,9);
   }
   for (const [x, z, h] of [[-15, -9.5, 5], [-12.8, -9.8, 4.4], [13, -9.6, 4.6], [15.2, -9.3, 5.2], [-16.3, -4, 4.4], [16.3, -2, 4.6], [-16.3, 3, 4.8], [16.3, 4.5, 4.4]]) pine(x, z, h);
   for (const [x, r, h] of [[-12, 9, 11], [4, 11, 13], [18, 8, 10]]) {   // mountains on tall screens
@@ -903,7 +1388,7 @@ function finale() {
     ['building-skyscraper-d.glb', 16.2, -6.5, 8],
     ['building-skyscraper-e.glb', 16.2, 1.5, 10],
   ];
-  skyline.forEach(([asset, x, z, height]) => commercialBuilding(asset, x, z, height));
+  skyline.forEach(([asset, x, z, height]) => commercialBuilding(asset, x*1.106, z, height));
 
   const rail = M(0x7785a0, 0.42, 0.62);
   for (const side of [-1, 1]) {
@@ -921,6 +1406,7 @@ function finale() {
   }
   ball(-14, 19, -30, 2.6, E(0xdfe8ff, 1));   // the moon
   for (let x = -13; x <= 13; x += 1.3) glow(x, 4.3, -8.1, 0.8, gold, 0.8);   // festival lights along the canopy
+  if (reduceMotion) return;
   const fw = [];
   let nextFw = 0.5;
   tick = (dt) => {
@@ -953,11 +1439,24 @@ const BUILD = { 2: seaside, 3: casino, 4: buildingSite, 5: opera, 6: airport, 7:
 
 /* ---------- public API ---------- */
 // Sets the venue for a shift id (null / unknown = the Nocturne Hotel). Cheap when the venue does not change.
+import { dressLighting } from './car-visuals.js';
+
+// Reflected light from the sky and the venue's key feature, in linear RGB.
+const reflections = [
+  null,
+  [[.42,.74,1],[1,.65,.28]], [[.48,.85,1],[1,.86,.53]],
+  [[.07,.76,1],[1,.08,.52]], [[.61,.77,.88],[1,.53,.12]],
+  [[.64,.75,.97],[1,.46,.23]], [[.47,.79,1],[.45,.94,1]],
+  [[.91,.75,.60],[1,.51,.19]], [[.26,.86,.70],[1,.77,.27]],
+  [[.61,.84,1],[.49,.72,1]], [[.22,.44,1],[1,.18,.65]],
+];
+
 export function applyVenue(id = 1) {
   if (!rig.hemi || !surf.ground) return;
   const key = VENUES[id] ? id : 1;
   if (key === built) return;
   built = key;
+  dressLighting(...reflections[key]);
   const generation = ++textureGeneration;
   const v = VENUES[key];
   reset();
@@ -1010,13 +1509,18 @@ export function applyVenue(id = 1) {
       a.needsUpdate = true;
     });
     a.normalScale.set(0.08, 0.08);
-    a.color.setHex(0x9c817a);
-    surf.ground.color.setHex(0x9c817a);
+    a.color.setHex(0x194b48);
+    surf.ground.color.setHex(0x132c2c);
   } else if (ap.tex) {
-    lotTex = lotTexture(ap.tex);
+    lotTex = key <= 2 ? forecourtTexture(key === 2)
+      : [4,6,7].includes(key) ? districtSurface(key) : lotTexture(ap.tex);
     a.map = lotTex;
     a.color.setHex(0xffffff);
-    if (key === 7 || key === 8) {
+    if (key === 2) {
+      groundTex = lotTexture('sand', 52, 42);
+      surf.ground.map = groundTex;
+      surf.ground.color.setHex(0xffffff);
+    } else if (key === 7 || key === 8) {
       groundTex = lotTexture(ap.tex, 52, 42);
       surf.ground.map = groundTex;
       surf.ground.color.setHex(0xffffff);
@@ -1035,7 +1539,7 @@ export function applyVenue(id = 1) {
     groundNormalTex = assignStormMap('Snow001_1K-JPG_NormalGL.jpg', (texture) => { surf.ground.normalMap = texture; }, [52 / 18, 42 / 18]);
     groundRoughnessTex = assignStormMap('Snow001_1K-JPG_Roughness.jpg', (texture) => { surf.ground.roughnessMap = texture; }, [52 / 18, 42 / 18]);
     a.color.setHex(0x71828c);
-    a.normalScale.set(0.16, 0.16);
+    a.normalScale.set(0.095, 0.095);
     surf.ground.color.setHex(0xd4e1eb);
     surf.ground.normalScale.set(0.12, 0.12);
   } else if (key === 10) {
@@ -1051,10 +1555,11 @@ export function applyVenue(id = 1) {
       a.needsUpdate = true;
       surf.ground.needsUpdate = true;
     }, color);
-    lotTex = assignFinaleMap('Concrete034_1K-JPG_Color.jpg', (texture) => { a.map = texture; }, (texture) => { surf.ground.map = texture; }, true);
+    lotTex = districtSurface(10);
+    a.map = lotTex;
     lotNormalTex = assignFinaleMap('Concrete034_1K-JPG_NormalGL.jpg', (texture) => { a.normalMap = texture; }, (texture) => { surf.ground.normalMap = texture; });
     lotRoughnessTex = assignFinaleMap('Concrete034_1K-JPG_Roughness.jpg', (texture) => { a.roughnessMap = texture; }, (texture) => { surf.ground.roughnessMap = texture; });
-    a.color.setHex(0x71809c);
+    a.color.setHex(0xffffff);
     a.normalScale.set(0.12, 0.12);
     surf.ground.color.setHex(0x35415c);
     surf.ground.normalScale.set(0.08, 0.08);
@@ -1074,6 +1579,9 @@ export function applyVenue(id = 1) {
   DOOR.z = -9.08;   // the hotel's door; the other venues' entrance() moves it
   if (key === 1) nocturneSideDressing();
   if (BUILD[key]) BUILD[key]();
+  if (key <= 2) dressForecourt(key === 2);
+  if ([4,6,7,10].includes(key)) districtDetails(key);
+  if ([3,5,8,9].includes(key)) nightDetails(key);
 
   // Most venue dressing is static. Merge compatible boxes and glow sprites once
   // at venue creation, rather than submitting a draw for each small decoration.

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+<defs>
+ <linearGradient id="metal" x2="0" y2="1"><stop stop-color="#f4ffff"/><stop offset=".48" stop-color="#95b9cc"/><stop offset="1" stop-color="#49657d"/></linearGradient>
+ <linearGradient id="rim" x2="0" y2="1"><stop stop-color="#42576b"/><stop offset="1" stop-color="#101824"/></linearGradient>
+</defs>
+<g stroke="#071928" stroke-width="4" stroke-linejoin="round">
+ <path fill="url(#metal)" d="M9 60L80 70 151 60 151 81 103 93 90 149 70 149 57 93 9 81Z"/>
+ <circle cx="80" cy="80" r="26" fill="url(#rim)"/>
+ <circle cx="80" cy="80" r="17" fill="#112839" stroke="#ffcb52" stroke-width="2"/>
+ <path d="M69 73L80 90 91 73H85L80 81 75 73Z" fill="#ffcb52" stroke="none"/>
+</g>
+<g fill="none" cx="80" cy="80">
+ <circle cx="80" cy="80" r="68" stroke="#08101c" stroke-width="22"/>
+ <circle cx="80" cy="80" r="68" stroke="url(#rim)" stroke-width="16"/>
+ <circle cx="80" cy="80" r="76" stroke="#c5eaff" stroke-width="2"/>
+ <path d="M70 13Q80 11 90 13" stroke="#ffbd38" stroke-width="17"/>
+ <path d="M17 54Q9 80 17 106M143 54Q151 80 143 106" stroke="#8499ae" stroke-width="12" stroke-linecap="round" stroke-dasharray="1 7"/>
+</g></svg>

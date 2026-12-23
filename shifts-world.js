@@ -1,21 +1,23 @@
+import { ringTexture } from './rings.js';
+import { groundRing } from './rings.js';
 // Shifts support: venue layouts and hazards, power-up and bonus tokens, random events, honk and near-miss, the boon picker.
 import * as THREE from 'three';
-import { CAR_BODY_OFFSETS, CAR_BODY_RADIUS } from './collision.js';
+import { bodyOffsets, CAR_BODY_RADIUS } from './collision.js';
 import { DROPOFF, duelGoals, HANDOFF, HORNS, levelMods, PARKING_LAYOUTS, PARKING_TYPES, POWERUPS, reduceMotion, RUSH_PERKS, SLOT_LAYOUTS, TOKEN_SPOTS } from './config.js';
-import { audio, parkRadius, popScore, scene, shuffle, toast, worldToScreen } from './core.js';
+import { audio, markAllSlots, markTarget, parkRadius, popScore, scene, shuffle, toast, worldToScreen } from './core.js';
 import { cancelPeek } from './input.js';
 import { dropoff, guide, handoff, otherPeople } from './people.js';
+import { track } from './analytics.js';
 import * as platform from './platform.js';
 import { equippedItem } from './progress.js';
-import { addTime, cars, G, hooks, keys, rush, slots } from './state.js';
+import { venueTactic } from './replay.js';
+import { addTime, cars, G, hooks, keys, routeTarget, rush, slots } from './state.js';
 import { customExitRoute, SIDE_R } from './routes.js';
 import { applyVenue, updateVenue, venueName } from './venues.js';
-import { mat, syncBayVisuals } from './world.js';
+import { arrivalLane, mat, syncBayVisuals } from './world.js';
 
 // A short random event: a wedding party or a VIP convoy.
-export function fireEvent() {
-  const opts = ['wedding', 'convoy'];
-  const e = opts[Math.floor(Math.random() * opts.length)];
+export function fireEvent(e) {
   if (e === 'wedding') {
     rush.wedding = 15;
     toast('💒 Wedding party! Score points +30% for 15s.');
@@ -52,7 +54,7 @@ export function nearMiss(car) {
   const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
   for (const c of G.colliders) {
     if (!c.lv) continue;
-    for (const off of CAR_BODY_OFFSETS) {
+    for (const off of bodyOffsets(car)) {
       const gap = Math.hypot(car.x + fx * off - c.x, car.z + fz * off - c.z) - (CAR_BODY_RADIUS + c.r);
       if (gap > 0.02 && gap < 0.22) {
         G.nearCd = 5;
@@ -139,12 +141,7 @@ export function spawnToken() {
   const def = POWERUPS[type];
   const group = new THREE.Group();
   group.position.set(x, 0, z);
-  const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(0.8, 0.09, 8, 40),
-    new THREE.MeshBasicMaterial({ color: def.color, transparent: true, opacity: 0.9 }),
-  );
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.12;
+  const ring = groundRing(def.color, 0.9);
   group.add(ring);
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
     map: tokenTexture(type, def.color), transparent: true, toneMapped: false, depthWrite: false,
@@ -208,11 +205,15 @@ function applyRushPerk(p) {
 
 // The shift intro: what is special about this shift, the star goals, and (from shift 2) a boon to take with you.
 // The clock does not run until you pick or press Start.
+import { rivalBadge } from './uniforms.js';
+
 export function offerShiftIntro(onDone) {
   const lv = rush.lv;
   const shiftNo = rush.shiftNo || lv.id;
   const withBoons = shiftNo >= 2;
-  const picks = withBoons ? shuffle(RUSH_PERKS).slice(0, 3) : [];
+  const key = lv.park === 'reverse' ? 'ring' : shiftNo === 2 ? 'legs' : lv.grip < 1 ? 'guards' : 'calm';
+  const recommended = RUSH_PERKS.find(p => p.key === key);
+  const picks = withBoons ? [recommended, ...shuffle(RUSH_PERKS.filter(p => p !== recommended)).slice(0, 2)] : [];
   rush.picking = true;
   keys.clear();
   cancelPeek();
@@ -227,21 +228,22 @@ export function offerShiftIntro(onDone) {
   perkEl.setAttribute('aria-label', `Shift ${shiftNo}: ${lv.name}`);
   perkEl.innerHTML = `<div class="hero"><div class="hero-eyebrow">SHIFT ${shiftNo} · ${lv.secs} SECONDS · 📍 ${venueName(lv.id).toUpperCase()}</div>
     <h1 style="font-size:clamp(34px,6vw,50px)">${lv.name}</h1>
-    <p>${lv.tagline}</p>
+    <p>${lv.tagline}${rush.miniText ? `<br>🎯 ${rush.miniText} · +25 XP` : ''}</p>
     ${mods ? `<div class="mods" style="justify-content:center;margin-top:10px">${mods}</div>` : ''}
-    <div class="intro-rule">🏁 <b>Duel:</b> a rival valet is after the same cars. Park and return more cars than he does.</div>
-    <div class="goals"><span>★ Beat the rival</span><span>★★ Win by ${duelGoals(lv)[1]}</span><span>★★★ Win by ${duelGoals(lv)[2]}</span></div>
+    <div class="intro-rule">🏁 <b>Most jobs wins.</b> ${venueTactic(lv.id).hint}</div>
+    <div class="goals"><span>★ Beat ${rush.club ? rivalBadge(rush.club.name)+rush.club.name : 'the rival'}</span><span>★★ Win by ${duelGoals(lv)[1]}</span><span>★★★ Win by ${duelGoals(lv)[2]}</span></div>
     ${withBoons
-      ? `<div class="intro-rule">Pick a boon for this shift (press 1, 2 or 3):</div>
-         <div class="perks">${picks.map((p, i) => `<button class="perk" data-i="${i}"><b>${p.icon} ${p.name}</b><span>${p.desc}</span><em>THIS SHIFT<kbd>${i + 1}</kbd></em></button>`).join('')}</div>`
+      ? `<div class="intro-rule">Choose one boost to start</div>
+         <div class="perks">${picks.map((p, i) => `<button class="perk${i === 0 ? ' recommended' : ''}" data-i="${i}"><b>${p.icon} ${p.name}</b><span>${p.desc}</span><em>${i === 0 ? 'RECOMMENDED' : 'THIS SHIFT'}<kbd>${i + 1}</kbd></em></button>`).join('')}</div>`
       : '<button class="play" id="startShift">Start shift</button><div class="retry-hint">OR PRESS ENTER</div>'}
     </div>`;
   document.body.appendChild(perkEl);
   const go = (p) => {
+    if (!rush.picking) return;
     closePerkPicker();
     platform.gameplayStart();
     keys.clear();
-    if (p) applyRushPerk(p);
+    if (p) { track('boon_chosen', { boon: p.key, recommended: p === recommended }); applyRushPerk(p); }
     hooks.rushHud();
     audio.play('good');
     if (onDone) onDone();
@@ -276,6 +278,7 @@ function clearLevelProps() {
   }
   slots.forEach((s) => {
     s.closed = false;
+    if (s.glow) s.glow.visible = false;
     s.exitRoute = undefined;
     s.layoutYaw = undefined;
     s.mouthDirection = undefined;
@@ -289,16 +292,18 @@ function clearLevelProps() {
 export function applyLevelLayout(lv) {
   clearLevelProps();
   applyVenue(lv ? lv.id : 1);   // every shift is set in its own venue (null = the Nocturne Hotel)
+  arrivalLane.visible = lv?.id !== 6;
   // Opera uses the front apron; Departures uses the side curbs, clear of the marked parking bays.
-  DROPOFF.x = lv && lv.id === 6 ? -12.9 : -10.4;
-  HANDOFF.x = lv && lv.id === 6 ? 12.9 : 10.4;
-  DROPOFF.z = lv && lv.id === 5 ? 7.0 : lv && lv.id === 6 ? 0.0 : 5.9;
-  HANDOFF.z = lv && lv.id === 5 ? 6.6 : lv && lv.id === 6 ? 0.0 : 5.4;
+  DROPOFF.x = lv && lv.id === 6 ? -12.25 : -10.4;
+  HANDOFF.x = lv && lv.id === 6 ? 12.25 : 10.4;
+  DROPOFF.z = lv && lv.id === 5 ? 7.0 : lv && lv.id === 6 ? 0.75 : 5.9;
+  HANDOFF.z = lv && lv.id === 5 ? 6.6 : lv && lv.id === 6 ? 0.75 : 5.4;
+  arrivalLane.position.z = DROPOFF.z;
   dropoff.group.position.set(DROPOFF.x, 0, DROPOFF.z);
   handoff.group.position.set(HANDOFF.x, 0, HANDOFF.z);
-  if (!lv) return;
+  if (!lv) { syncBayVisuals(slots); return; }
   const pilotLayout = SLOT_LAYOUTS[lv.id];
-  const offsets = PARKING_LAYOUTS[lv.id] || PARKING_LAYOUTS[1];
+  const offsets = PARKING_LAYOUTS[lv.dailyLayout || lv.id] || PARKING_LAYOUTS[1];
   const parkingType = PARKING_TYPES[lv.id] || '90';
   const oblique = parkingType.includes('60');
   slots.forEach((s, i) => {
@@ -324,7 +329,7 @@ export function applyLevelLayout(lv) {
     s.exitRoute = pilotLayout ? customExitRoute(s) : undefined;
     if (s.group) { s.group.position.set(s.x, 0, s.z); s.group.rotation.y = s.yaw; }
   });
-  syncBayVisuals(slots);
+  syncBayVisuals(slots, lv.id);
   levelProps = new THREE.Group();
   levelProps.userData.drawCategory = 'level-props';
   scene.add(levelProps);
@@ -337,15 +342,7 @@ export function applyLevelLayout(lv) {
     // roundabout rings and the surrounding travel lanes open.
     G.colliders.push({ x: 0, z: 0.2, r: 1.45, lv: true, kind: 'fountain' });
     const gold = mat(0xb58a4f, 0.36, 0.62, { emissive: 0x49351d, emissiveIntensity: 0.35 });
-    const cyan = mat(0x55d7df, 0.3, 0.48, { emissive: 0x174d55, emissiveIntensity: 0.42 });
-    for (const [radius, material] of [[2.65, gold], [3.15, cyan]]) {
-      const inlay = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.035, 8, 72), material);
-      inlay.rotation.x = Math.PI / 2;
-      inlay.position.y = 0.035;
-      inlay.receiveShadow = true;
-      roundabout.add(inlay);
-    }
-
+    // The segmented brass lip is painted into the forecourt.
     const fountain = new THREE.Group();
     fountain.position.set(0, 0, 0);
     roundabout.add(fountain);
@@ -358,11 +355,15 @@ export function applyLevelLayout(lv) {
     trim.rotation.x = Math.PI / 2;
     trim.position.y = 0.34;
     fountain.add(trim);
-    const water = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.52, 0.08, 48), mat(0x157c91, 0.2, 0.35, { emissive: 0x07515f, emissiveIntensity: 0.45 }));
+    const water = new THREE.Mesh(new THREE.CylinderGeometry(1.52, 1.52, 0.08, 48), mat(0x20add2, 0.2, 0.22, { emissive: 0x0a909e, emissiveIntensity: 0.45 }));
     water.position.y = 0.35;
     fountain.add(water);
     const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.17, 0.12, 24), gold);
-    nozzle.position.y = 0.45;
+    nozzle.position.y = 0.67;
+    nozzle.scale.y = 4.5;
+    const crown = new THREE.Mesh(new THREE.CylinderGeometry(.42,.18,.22,18),gold);
+    crown.position.y=.88;
+    fountain.add(crown);
     fountain.add(nozzle);
     const spray = mat(0x9feef7, 0.12, 0.08, { emissive: 0x2ba6b7, emissiveIntensity: 0.45, transparent: true, opacity: 0.9, depthWrite: false });
     const ripples = [0.48, 0.78].map((radius) => {
@@ -373,7 +374,7 @@ export function applyLevelLayout(lv) {
       fountain.add(ripple);
       return ripple;
     });
-    const dropletCount = 128, streamCount = 8;
+    const dropletCount = 144, streamCount = 8;
     const streamCapacity = Math.ceil(dropletCount / streamCount);
     const random = (seed) => {
       const value = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
@@ -381,16 +382,16 @@ export function applyLevelLayout(lv) {
     };
     const droplets = Array.from({ length: dropletCount }, (_, i) => {
       const stream = i % streamCount;
-      const speed = 1.8 + random(i + 1) * 0.45;
+      const speed = 2.25 + random(i + 1) * 0.48;
       const gravity = 2.8 + random(i + 257) * 0.35;
-      const lifetime = (speed + Math.sqrt(speed * speed - 2 * gravity * 0.11)) / gravity;
+      const lifetime = (speed + Math.sqrt(speed * speed + 2 * gravity * 0.61)) / gravity;
       return {
         angle: stream * Math.PI * 2 / streamCount + (random(i + 521) - 0.5) * 0.18,
         phase: (Math.floor(i / streamCount) + 0.15 + random(i + 787) * 0.7) / streamCapacity,
         speed,
         gravity,
         lifetime,
-        outwardSpeed: 0.28 + random(i + 1031) * 0.3,
+        outwardSpeed: 0.48 + random(i + 1031) * 0.21,
         size: 0.035 + random(i + 1277) * 0.016
       };
     });
@@ -398,16 +399,8 @@ export function applyLevelLayout(lv) {
     dropletCloud.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     dropletCloud.frustumCulled = false;
     fountain.add(dropletCloud);
-    fountainAnimation = { elapsed: 0, water, ripples, droplets, dropletCloud, dropletTransform: new THREE.Object3D() };
-  }
-
-  if (lv.id === 5) {
-    const carpet = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 12.8),
-      new THREE.MeshStandardMaterial({ color: 0x8f1f2f, roughness: 0.78 }));
-    carpet.rotation.x = -Math.PI / 2;
-    carpet.position.set(0, 0.07, 0);
-    carpet.receiveShadow = true;
-    levelProps.add(carpet);
+    dropletCloud.name='casino-jets';
+    fountainAnimation = { frozen:false, elapsed: 0, water, ripples, droplets, dropletCloud, dropletTransform: new THREE.Object3D() };
   }
 
   for (const [x, z] of lv.cones) {
@@ -431,18 +424,20 @@ export function updateLevelProps(dt) {
   updateVenue(dt);
   if (!fountainAnimation) return;
   const animation = fountainAnimation;
+  if (animation.frozen) return;
+  animation.frozen = reduceMotion;
   animation.elapsed += dt;
   animation.water.material.emissiveIntensity = 0.4 + 0.08 * Math.sin(animation.elapsed * 2.4);
   animation.ripples.forEach((ripple, i) => {
     const phase = (animation.elapsed * 0.55 + i * 0.5) % 1;
     const scale = 0.75 + phase * 0.7;
-    ripple.scale.set(scale, 1, scale);
+    ripple.scale.set(scale, scale, 1);
     ripple.material.opacity = 0.6 * (1 - phase);
   });
   animation.droplets.forEach((drop, i) => {
     const age = ((animation.elapsed / drop.lifetime + drop.phase) % 1) * drop.lifetime;
     const radius = 0.08 + drop.outwardSpeed * age;
-    const y = 0.51 + drop.speed * age - 0.5 * drop.gravity * age * age;
+    const y = 1 + drop.speed * age - 0.5 * drop.gravity * age * age;
     animation.dropletTransform.position.set(Math.cos(drop.angle) * radius, y, Math.sin(drop.angle) * radius);
     animation.dropletTransform.scale.setScalar(drop.size);
     animation.dropletTransform.updateMatrix();
@@ -455,20 +450,33 @@ export function updateLevelProps(dt) {
 export function updateRushRings() {
   const rushOn = G.running && G.mode === 'rush';
   if (!rushOn) guide.visible = false;
-  const ringOn = rushOn && rush.calls.length > 0;
-  const pulse = 1 + Math.sin(performance.now() * 0.005) * 0.03;
-  handoff.group.visible = !!ringOn;
-  dropoff.group.visible = rushOn;
-  if (ringOn) {
-    const act = rush.calls.some((c) => c.state === 'driving');
-    handoff.group.scale.setScalar(parkRadius() / 1.7 * pulse);
-    handoff.ringMat.opacity = act ? 0.85 : 0.35;
-    handoff.fillMat.opacity = act ? 0.16 : 0.06;
+  const car = G.activeCar;
+  const pulse = reduceMotion ? 1 : 0.95 + Math.sin(performance.now() * 0.005) * 0.05;
+  const selected=rushOn && !car ? routeTarget() : null;
+  handoff.group.visible = rushOn && (car ? !!car.delivering : rush.calls.some(c=>c.state==='driving'));
+  dropoff.group.visible = rushOn && !car;
+  if (!rushOn) return;
+  if (rush.token) rush.token.ring.visible = !car;
+  markAllSlots(false);
+  if (car) {
+    if (!car.delivering) markTarget(car.slot, true);
+  } else {
+    for (const call of rush.calls) {
+      if (call.state !== 'waiting' || !call.car.slot) continue;
+      const glow = call.car.slot.glow;
+      glow.visible = true;
+      glow.material.opacity = call.car===selected ? pulse : .55;
+      glow.material.map = ringTexture(0xff8a3d);
+      glow.scale.setScalar(1.3);
+    }
   }
-  if (rushOn) {
+  if (handoff.group.visible) {
+    handoff.group.scale.setScalar(parkRadius() / 1.7);
+    handoff.ringMat.opacity = pulse;
+  }
+  if (dropoff.group.visible) {
     const w = !!rush.waiting;
-    dropoff.group.scale.setScalar(1.35 * pulse);
-    dropoff.ringMat.opacity = w ? 0.85 : 0.3;
-    dropoff.fillMat.opacity = w ? 0.14 : 0.05;
+    dropoff.group.scale.setScalar(1.35);
+    dropoff.ringMat.opacity = w && selected===rush.waiting ? pulse : selected ? .48 : .62;
   }
 }

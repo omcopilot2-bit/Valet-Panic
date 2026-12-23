@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 306" stroke-linejoin="round" fill-rule="evenodd">
+<title>Valet Panic!</title>
+<defs>
+  <!-- Brush lettering, built from individual strokes so joins stay solid. -->
+  <g id="sign">
+    <path d="M84 79C17 92 18 22 94 13Q153 6 135 72L119 127C152 97 177 41 166 23Q190 3 208 20C226 39 161 119 119 149Q102 158 77 146C79 116 121 25 94 32C67 36 61 62 88 58Z"/>
+    <path d="M224 75L229 66L262 63L239 122Q234 140 267 110L270 123Q221 173 207 139C159 186 143 122 190 78Q211 59 224 75ZM219 89C211 78 179 136 196 131Q208 128 219 89Z"/>
+    <path d="M258 108C274 46 310 7 333 20Q360 45 286 112Q275 149 324 107L326 123C279 171 240 156 258 108ZM292 88Q333 36 321 39Q311 41 292 88Z"/>
+    <path d="M343 121C344 145 385 123 402 100L409 112C367 174 284 163 319 96C341 54 404 56 381 97Q370 116 343 121ZM346 107Q368 96 365 84Q359 78 346 107Z"/>
+    <path d="M385 125L422 24L458 18L420 120Q410 149 458 106L463 118C429 161 370 169 385 125Z"/>
+  </g>
+  <path id="key" d="M354 36H461A26 26 0 1 1 461 50H391V58H378V50H367V59H354ZM475 43A11 11 0 1 0 497 43A11 11 0 1 0 475 43Z"/>
+  <g id="panic">
+    <path d="M0 269V159H52Q96 159 96 198Q96 239 49 239H36V269ZM36 213H45Q61 213 61 199Q61 185 46 185H36Z"/>
+    <path d="M83 269L113 159H162L190 269H153L149 250H123L119 269ZM128 226H145L137 184Z"/>
+    <path d="M196 269V159H231L262 214L259 159H293V269H259L227 213L230 269Z"/>
+    <path d="M303 159H340V269H303Z"/>
+    <path d="M447 199L412 204Q411 184 399 184Q385 184 385 214T399 244Q412 244 413 222L448 227Q443 272 398 272Q348 272 348 214T399 156Q442 156 447 199Z"/>
+    <path d="M456 159L501 151L491 226H461ZM457 253A19 18 0 1 0 495 253A19 18 0 1 0 457 253Z"/>
+  </g>
+  <linearGradient id="amber" x2="0" y2="1"><stop stop-color="#ffe675"/><stop offset="1" stop-color="#ffac23"/></linearGradient>
+</defs>
+<g transform="translate(8 1) scale(.968) rotate(-5 270 153)">
+  <use href="#sign" stroke="#09172e" stroke-width="15" transform="translate(0 6)"/>
+  <use href="#sign" fill="#db4333" transform="translate(0 7)"/>
+  <use href="#key" stroke="#09172e" stroke-width="8" fill="#ffc13b"/>
+  <use href="#sign" fill="#fff5d9"/>
+  <g transform="translate(54 0) skewX(-10)">
+    <use href="#panic" stroke="#09172e" stroke-width="17" transform="translate(0 10)"/>
+    <use href="#panic" stroke="#de402d" fill="#de402d" stroke-width="5" transform="translate(0 8)"/>
+    <use href="#panic" fill="url(#amber)" stroke="#0b192f" stroke-width="6" paint-order="stroke"/>
+  </g>
+</g>
+</svg>

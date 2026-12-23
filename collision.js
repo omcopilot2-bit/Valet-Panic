@@ -2,6 +2,7 @@
 // Cars are ~2.85 long and ~1.4 wide, so two circles of radius 0.7 centred 0.7 from the middle match the real body
 // (the old 0.85 radius made cars 1.7 wide and got them stuck in narrow lanes).
 export const CAR_BODY_OFFSETS = [-0.7, 0.7];
+export const bodyOffsets = car => car.bodyOffsets || CAR_BODY_OFFSETS;
 export const CAR_BODY_RADIUS = 0.7;
 
 // Circle against a prop collider. Props with halfX / halfZ (planters) are real axis-aligned boxes, so a circle is NOT used for them
@@ -53,13 +54,13 @@ export function separationNormal(dx, dz, seed = '') {
   return [Math.cos(a), Math.sin(a)];
 }
 
-export function carBodiesOverlapAt(x, z, yaw, other, ox = other.x, oz = other.z, oyaw = other.yaw, margin = 0.04) {
+export function carBodiesOverlapAt(x, z, yaw, other, ox = other.x, oz = other.z, oyaw = other.yaw, margin = 0.04, offsets = CAR_BODY_OFFSETS) {
   const ax = Math.sin(yaw), az = Math.cos(yaw);
   const bx = Math.sin(oyaw), bz = Math.cos(oyaw);
   const min = CAR_BODY_RADIUS * 2 + margin;
-  for (const a of CAR_BODY_OFFSETS) {
+  for (const a of offsets) {
     const px = x + ax * a, pz = z + az * a;
-    for (const b of CAR_BODY_OFFSETS) {
+    for (const b of bodyOffsets(other)) {
       if (Math.hypot(px - (ox + bx * b), pz - (oz + bz * b)) < min) return true;
     }
   }
@@ -75,7 +76,7 @@ export function carPathBlocked(car, x, z, yaw, others, margin = 0.04) {
     const px = car.x + (x - car.x) * f;
     const pz = car.z + (z - car.z) * f;
     for (const other of others) {
-      if (other !== car && carBodiesOverlapAt(px, pz, yaw, other, other.x, other.z, other.yaw, margin)) return true;
+      if (other !== car && carBodiesOverlapAt(px, pz, yaw, other, other.x, other.z, other.yaw, margin, bodyOffsets(car))) return true;
     }
   }
   return false;
@@ -91,7 +92,7 @@ export function carPathHitsCircle(car, x, z, yaw, obstacles, margin = 0.04) {
     const pyaw = car.yaw + angle * f, fx = Math.sin(pyaw), fz = Math.cos(pyaw);
     for (const o of obstacles) {
       if (o.disabled) continue;
-      for (const offset of CAR_BODY_OFFSETS) {
+      for (const offset of bodyOffsets(car)) {
         const cx = px + fx * offset, cz = pz + fz * offset;
         if (o.halfX !== undefined && o.halfZ !== undefined) {
           // Planters are square in the scene; their bounding circle falsely blocks the drop-off lane.
@@ -109,7 +110,7 @@ export function carPathHitsCircle(car, x, z, yaw, obstacles, margin = 0.04) {
 export function movingCircleHitsCar(car, x0, z0, x1, z1, radius) {
   const vx = x1 - x0, vz = z1 - z0, len2 = vx * vx + vz * vz;
   const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
-  for (const offset of CAR_BODY_OFFSETS) {
+  for (const offset of bodyOffsets(car)) {
     const px = car.x + fx * offset, pz = car.z + fz * offset;
     const t = len2 > 1e-8 ? Math.max(0, Math.min(1, ((px - x0) * vx + (pz - z0) * vz) / len2)) : 0;
     if (Math.hypot(px - (x0 + vx * t), pz - (z0 + vz * t)) < CAR_BODY_RADIUS + radius) return true;
@@ -122,3 +123,11 @@ export function movingCircleHitsPoint(x0, z0, x1, z1, radius, px, pz, pointRadiu
   const t = len2 > 1e-8 ? Math.max(0, Math.min(1, ((px - x0) * vx + (pz - z0) * vz) / len2)) : 0;
   return Math.hypot(px - (x0 + vx * t), pz - (z0 + vz * t)) < radius + pointRadius;
 }
+
+// The same collision circles determine player and rival reach.
+export function doorDistance(car, x, z) {
+  const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+  return Math.min(...bodyOffsets(car).map(off => Math.hypot(x-car.x-fx*off, z-car.z-fz*off)));
+}
+export const autoEnterDistance = 1.5;
+export const autoEnterTime = 0.2;

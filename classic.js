@@ -1,3 +1,5 @@
+import { pulse } from './haptics.js';
+import { startAttempt } from './analytics.js';
 // Classic mode: park each guest in an assigned bay, remember the ID, hand back the right car. Also the Classic HUD and perk screens.
 import { disposeCar, makeRandomCar, placeCar, quirkLine, resetLot, seedCars, updateTags } from './cars.js';
 import { COLOR_NAMES, EXIT_LANE_BACK, EXIT_LANE_FRONT, JAR_BONUS, JAR_SIZE, MAX_LIVES, PEEK_COST, PERKS, QUIRKS, reduceMotion, SPAWN, TAG_TIME, VIP_WINDOW } from './config.js';
@@ -11,7 +13,8 @@ import { addXp, persist, save } from './progress.js';
 import { applyLevelLayout } from './shifts-world.js';
 import { canHandoff, playerExit, rushInteract, rushParked, tryHandoff } from './shifts.js';
 import { updateRushHUD } from './hud.js';
-import { cars, G, keys, perks, resetPerks, rush, slots, tut, tutorial } from './state.js';
+import { track } from './analytics.js';
+import { MIN_STAY, tickStays, canRequest, cars, G, keys, perks, resetPerks, rush, slots, tut, tutorial } from './state.js';
 
 // All score awards go through here so the score bonus meter can track milestones.
 function addScore(n) {
@@ -74,6 +77,9 @@ export function parkCar() {
   const dist = Math.hypot(car.x - bay.x, car.z - bay.z);
   const ang = angleToBay(car);
   const spd = Math.abs(car.speed);
+  if (G.mode === 'rush') track('park_attempt', {
+    outcome: dist > R ? 'distance' : spd > S ? 'speed' : ang > PARK_ANGLE ? 'angle' : 'ready',
+  });
   if (dist > R) { toast('Follow the gold light to your assigned bay.'); return; }
   if (spd > S) { toast('Ease off the throttle before you park.'); return; }
   if (ang > PARK_ANGLE) { toast(G.mode === 'rush' && rush.lv.park === 'reverse' ? 'Back in: the nose must face out of the bay.' : 'Line the nose up with the bay first.'); return; }
@@ -91,6 +97,7 @@ export function parkCar() {
   car.snap = { x0: car.x, z0: car.z, y0: car.yaw, t: 0 };
   car.speed = 0; car.vx = 0; car.vz = 0;
   car.parked = true;
+  car.stayLeft = MIN_STAY;
   car.tagTimer = TAG_TIME + perks.memory * 2;   // tag stays readable, then fades
   car.tag.visible = true;
   car.tag.material.opacity = 1;
@@ -106,6 +113,7 @@ export function parkCar() {
   toast(`${label} +${tip} points${car.vipActive ? ' (VIP ×2)' : ''}`);
   const s = worldToScreen(bay.x, bay.z, 1.2);
   popScore(`+${tip}`, s.x, s.y);
+  pulse(perfect ? 'perfect' : 'success');
   if (perfect) { confetti(bay.x, bay.z); audio.play('perfect'); }
   else audio.play('good');
 }
@@ -124,8 +132,12 @@ export function canUseAction() {
 }
 
 export function callPickup() {
-  const occupied = slots.filter((s) => s.car);
-  if (!occupied.length) { G.phase = 'arrival'; spawnArrival(); return; }
+  const occupied = slots.filter(s => canRequest(s.car));
+  if (!occupied.length) {
+    if (slots.some(s => !s.car)) { G.phase = 'arrival'; spawnArrival(); }
+    else G.phase = 'parked';
+    return;
+  }
 
   for (const c of cars) { c.peeked = false; c.peekTimer = 0; }
   G.pickupCar = occupied[Math.floor(Math.random() * occupied.length)].car;
@@ -184,6 +196,7 @@ export function retrieveCar(car) {
     toast(`Perfect hand-off. +${bonus} points`);
     const s = worldToScreen(car.x, car.z, 1.2);
     popScore(`+${bonus}`, s.x, s.y);
+    pulse('success');
     audio.play('good');
     return;
   }
@@ -241,6 +254,7 @@ export function finishExit() {
 function beginShift() {
   resetLot();
   G.seconds = shiftTime();
+  startAttempt(0, 'memory', 1);
   G.running = true;
   G.paused = false;
   G.pickupLeft = 0;
@@ -257,6 +271,7 @@ function beginShift() {
   formatTime();
   spawnArrival();
   audio.musicStart();
+  audio.play('open');
   platform.gameplayStart();
 }
 
@@ -296,6 +311,7 @@ export function endShift() {
   keys.clear();
   audio.engine(null);
   audio.musicStop(1.2);
+  audio.play('loss');
   ui.pickup.classList.remove('show');
   const prevBest = G.best;
   const record = saveBest();
@@ -332,6 +348,7 @@ function completeShift() {
   keys.clear();
   audio.engine(null);
   audio.musicStop(0.8);
+  audio.play('win');
   ui.pickup.classList.remove('show');
   const bonus = Math.ceil(G.seconds) * 2 + G.lives * 10;
   addScore(bonus);
@@ -414,6 +431,7 @@ export function updateClassic(dt) {
 
   if (G.seconds <= 0) { G.seconds = 0; formatTime(); endShift(); return; }
 
+  tickStays(dt);
   G.phaseTimer += dt;
 
   if (G.phase === 'arrival' && G.activeCar) {

@@ -1,7 +1,9 @@
+import { fleet } from './fleet.js';
 // Save data, XP / player level, unlock rules, the local leaderboards.
 // Everything lives in one localStorage record so it can be exported or reset in one place.
 import { PAINTS, OUTFITS, BAY_THEMES, CONFETTI, HATS, HORNS, LEVELS } from './config.js';
 import { COMPANIONS, companionById } from './economy.js';
+import { DAILY_COINS } from './daily.js';
 import * as platform from './platform.js';
 
 const KEY = 'valetSave2';
@@ -17,18 +19,20 @@ const DEFAULTS = () => ({
   companionsEnabled: true,
   best: 0,            // best Classic night
   bestRush: 0,        // best Rush run
-  tut: { classic: false, rush: false },
+  tut: { classic: false, rush: false, welcomePaid: false },
   equipped: { outfit: 'burgundy', bay: 'classic', confetti: 'party', hat: 'cap', horn: 'classic' },
   topRush: [],        // legacy field, kept so old saves still merge
   levels: {},         // { [levelId]: { stars, best } } campaign progress
-  career: { highestShift: 1, bestShift: 0 },
+  career: { highestShift: 1, bestShift: 0, nextShift: 1 },
+  daily: {},
+  garage: [],
   endless: {},        // { [shiftNo]: { stars, best, venueId, seed } }
   stats: { runs: 0, parked: 0, delivered: 0, bestMult: 1 },
   runLog: [],         // last 60 finished Shifts, for tuning the star goals from real play
 });
 
 function safeGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* storage unavailable */ } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } }
 
 export const save = DEFAULTS();
 let debugCompanionId = null;
@@ -44,6 +48,9 @@ function merge(target, src) {
 }
 
 function normalizeEconomySave() {
+  save.garage = [...new Set(Array.isArray(save.garage) ? save.garage.filter(id => fleet.some(spec=>spec.id===id)) : [])];
+  if (!save.daily || typeof save.daily !== 'object' || Array.isArray(save.daily)) save.daily = {};
+  save.career.nextShift = nextShiftNumber();
   save.coins = Number.isFinite(Number(save.coins)) ? Math.max(0, Math.floor(Number(save.coins))) : 0;
   const validIds = new Set(COMPANIONS.map((companion) => companion.id));
   save.ownedCompanions = [...new Set((Array.isArray(save.ownedCompanions) ? save.ownedCompanions : []).filter((id) => validIds.has(id)))];
@@ -80,6 +87,7 @@ function parseSave(raw) {
 }
 
 export function load() {
+  Object.assign(save, DEFAULTS());
   const data = parseSave(safeGet(KEY));
   if (data) merge(save, data);
   else {
@@ -93,15 +101,11 @@ export function load() {
   return save;
 }
 
-// Every save goes to this browser and, on CrazyGames, to the player's account (Data module) so progress follows them across devices.
+// Keep account data out of shared guest storage, even if a platform write fails.
 export function persist() {
   normalizeEconomySave();
   const raw = JSON.stringify(save);
-  if (platform.isReady()) {
-    if (!platform.dataSet(KEY, raw)) safeSet(KEY, raw);
-    return;
-  }
-  safeSet(KEY, raw);
+  return platform.isReady() ? platform.dataSet(KEY, raw) : safeSet(KEY, raw);
 }
 
 // CrazyGames Data is account-scoped and authoritative. Import a legacy browser save only
@@ -275,7 +279,7 @@ export function nextShiftNumber() {
 }
 
 // Records a finished shift and reports what changed (new stars, a new level unlocked...).
-export function recordLevel(lv, score, stars = starsFor(lv, score)) {
+export function recordLevel(lv, score, stars = starsFor(lv, score), margin = null) {
   const prev = save.levels[lv.id] || { stars: 0, best: 0 };
   const info = {
     stars, prevStars: prev.stars, prevBest: prev.best,
@@ -283,10 +287,12 @@ export function recordLevel(lv, score, stars = starsFor(lv, score)) {
     unlockedNext: null,
   };
   save.levels[lv.id] = { stars: Math.max(prev.stars, stars), best: Math.max(prev.best, score) };
+  save.levels[lv.id].bestMargin = bestMargin(prev, margin);
   const next = LEVELS.find((l) => l.id === lv.id + 1);
   if (info.firstClear && next) info.unlockedNext = next;
   if (stars >= 1) save.career.highestShift = Math.max(save.career.highestShift || 1, lv.id + 1);
   info.best = save.levels[lv.id].best;
+  info.bestMargin = save.levels[lv.id].bestMargin;
   persist();
   return info;
 }
@@ -297,6 +303,7 @@ export function recordEndlessShift(shiftNo, score, stars, meta = {}) {
   const record = save.endless[key] = {
     stars: Math.max(prev.stars, stars),
     best: Math.max(prev.best, score),
+    bestMargin: bestMargin(prev, meta.margin),
     venueId: meta.venueId || prev.venueId || 0,
     seed: meta.seed || prev.seed || 0,
   };
@@ -305,10 +312,38 @@ export function recordEndlessShift(shiftNo, score, stars, meta = {}) {
     newBest: score > prev.best,
     firstClear: stars >= 1 && prev.stars === 0,
     unlockedNext: stars >= 1 && prev.stars === 0 ? { id: shiftNo + 1, name: 'Endless Service' } : null,
-    best: record.best,
+    best: record.best, bestMargin: record.bestMargin,
   };
   if (stars >= 1) save.career.highestShift = Math.max(save.career.highestShift || 1, shiftNo + 1);
   save.career.bestShift = Math.max(save.career.bestShift || 0, shiftNo);
   persist();
   return info;
+}
+
+function bestMargin(prev, value) {
+  const prior = Number.isInteger(prev.bestMargin) ? prev.bestMargin : null;
+  return Number.isInteger(value) ? Math.max(prior ?? value, value) : prior;
+}
+
+export function companionGoal() {
+  const pet = COMPANIONS.find(p => !save.ownedCompanions.includes(p.id));
+  return pet ? { ...pet, left: Math.max(0,pet.price-save.coins) } : null;
+}
+
+// Record the day that started the run, including runs that cross midnight.
+// Award and record share one write so a reload cannot split them.
+export function recordDaily(plan, jobs, rival) {
+  const previous = save.daily[plan.date] || {};
+  const won = jobs >= plan.target && jobs > rival;
+  const coins = won && !previous.won ? DAILY_COINS : 0;
+  const result = {
+    won: won || previous.won === true,
+    best: Math.max(Number(previous.best)||0, jobs),
+    bestMargin: bestMargin(previous,jobs-rival),
+    attempts: (Number(previous.attempts)||0)+1,
+  };
+  save.daily[plan.date] = result;
+  save.coins += coins;
+  const saved = persist();
+  return { ...result, saved, wonToday:result.won, won, coins };
 }

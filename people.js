@@ -1,7 +1,11 @@
+import { uniforms } from './uniforms.js';
+import { edgeLight } from './car-visuals.js';
+import { reduceMotion } from './config.js';
+import { groundRing } from './rings.js';
 // People (valet, guests, rival, doorman, dog), the drop-off / pick-up rings and the guide arrow.
 import * as THREE from 'three';
 import { mergeGeometries } from './assets/utils/BufferGeometryUtils.js';
-import { CAR_BODY_OFFSETS, CAR_BODY_RADIUS, circleVsCollider, circleVsParkingBox, separationNormal } from './collision.js';
+import { bodyOffsets, CAR_BODY_RADIUS, circleVsCollider, circleVsParkingBox, separationNormal } from './collision.js';
 import { SHADOW_GEO, SHADOW_MAT } from './cars.js';
 import { arrivalPath, BOUNDS, BUILDING_MIN_Z, DROPOFF, HANDOFF, HATS, OUTFITS, PARKED_HALF, SPAWN, WALK_Z } from './config.js';
 import { audio, bubble, lastBubble, scene, worldToScreen } from './core.js';
@@ -125,6 +129,9 @@ function createCatTorsoGeometry() {
 
 // Geometry and materials are shared by every figure, so removing a figure never disposes anything.
 const FIG = {
+  cuff: new THREE.CylinderGeometry(.054,.054,.05,10),
+  piping: new THREE.BoxGeometry(.1,.013,.035),
+  scarf: new THREE.CylinderGeometry(.175,.19,.072,12),
   head: new THREE.SphereGeometry(0.15, 16, 12),
   hair: new THREE.SphereGeometry(0.162, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
   torso: new THREE.CapsuleGeometry(0.15, 0.2, 4, 12),
@@ -589,6 +596,7 @@ function mergeRigSiblings(parent) {
     // material so hair/clothes of different tints can share a single draw.
     material.roughness = Math.max(material.roughness || 0, 0.8);
     material.side = THREE.DoubleSide;
+    if(parent.userData.uniform) material.onBeforeCompile=lightUniform;
     material.needsUpdate = true;
     const mesh = new THREE.Mesh(geometry, material);
     mesh.castShadow = false;
@@ -596,6 +604,16 @@ function mergeRigSiblings(parent) {
     mesh.raycast = () => {};
     parent.add(mesh);
   }
+}
+
+// A narrow venue-colored rim keeps dark uniforms legible on night floors.
+function lightUniform(shader){
+  shader.uniforms.valetEdge=edgeLight;
+  shader.fragmentShader='uniform vec3 valetEdge;\n'+shader.fragmentShader.replace('#include <emissivemap_fragment>', `
+    #include <emissivemap_fragment>
+    float edge=1.-abs(dot(normal,normalize(vViewPosition)));
+    totalEmissiveRadiance+=(valetEdge+vec3(.18))*edge*edge*.21;
+  `);
 }
 
 function finalizeFigureMeshes(root) {
@@ -1292,7 +1310,7 @@ function makeCompanion(species, id) {
   return rig;
 }
 
-const figures = new Set();
+export const figures = new Set();
 const companions = new Set();
 let figureShadowBatch = null;
 const figureShadowMatrix = new THREE.Matrix4();
@@ -1312,7 +1330,7 @@ export function syncFigureShadows() {
   let index = 0;
   for (const figure of figures) {
     if (!figure.shadow || figure.root.parent !== scene || index >= 256) continue;
-    figure.root.updateMatrixWorld(true);
+    figure.root.updateWorldMatrix(false, false);
     figureShadowMatrix.multiplyMatrices(figure.root.matrixWorld, figure.shadow.matrix);
     figureShadowBatch.setMatrixAt(index++, figureShadowMatrix);
   }
@@ -1321,7 +1339,7 @@ export function syncFigureShadows() {
   // elevated perch/interaction animations.
   for (const companion of companions) {
     if (!companion.shadow || companion.root.parent !== scene || index >= 256) continue;
-    companion.root.updateMatrixWorld(true);
+    companion.root.updateWorldMatrix(false, false);
     if (companion.root.position.y > 0.42 || companion.action === 'sleep') continue;
     figureShadowMatrix.multiplyMatrices(companion.root.matrixWorld, companion.shadow.matrix);
     figureShadowBatch.setMatrixAt(index++, figureShadowMatrix);
@@ -1335,9 +1353,9 @@ export function syncFigureShadows() {
   let legIndex = 0;
   for (const figure of figures) {
     if (figure.role === 'dog' || !figure.legL || !figure.legR || figure.root.parent !== scene || legIndex + 1 >= 256) continue;
-    figure.root.updateMatrixWorld(true);
+    figure.root.updateWorldMatrix(false, false);
     for (const pivot of [figure.legL, figure.legR]) {
-      pivot.updateMatrixWorld(true);
+      pivot.updateMatrix();
       FIGURE_LEG_MATRIX.multiplyMatrices(figure.root.matrixWorld, pivot.matrix);
       legBatch.setMatrixAt(legIndex, FIGURE_LEG_MATRIX);
       FIGURE_LEG_COLOR.setHex(figure.legTint || 0x20262c);
@@ -1436,25 +1454,36 @@ function createRestArea(kind) {
   return area;
 }
 
+// Palettes follow each venue. Reuse the rig so accessories batch with the torso.
+const wardrobes = {
+  1:[0x2d456e,0xbb6452,0x22655f], 2:[0xff694c,0x16a492,0xffb535],
+  3:[0x802663,0x0c6577,0xd4434d], 4:[0xe47d18,0x296299,0xb75032],
+  5:[0x441956,0x921a36,0x20314c], 6:[0x28508c,0xb68856,0x34787c],
+  7:[0x297a80,0xd25742,0x8468b9], 8:[0x1a2238,0x03614f,0x97325a],
+  9:[0xb52542,0x205796,0xf79e2e], 10:[0x853acc,0x2082c4,0xce3884],
+};
 function makePerson(role) {
   if (role === 'dog') return makeDog();
   const valet = role === 'valet' || role === 'rival' || role === 'doorman';
   const guest = role === 'guest';
   const skinIndex = guest ? Math.floor(Math.random() * GUEST_SKIN.length) : 0;
-  const skin = guest ? GUEST_SKIN[skinIndex] : pick(SKIN_TONES);
+  const venue=G.mode==='rush' ? rush.lv?.id : 1;
+  const rival=role==='rival' ? uniforms[rush.club?.name] || uniforms.Benny : null;
+  const skin = rival ? rival.skin : guest ? GUEST_SKIN[skinIndex] : pick(SKIN_TONES);
   const femaleGuest = guest && Math.random() < 0.5;
   const guestExpression = guest ? pick(['smile', 'soft', 'neutral']) : null;
   const guestHairName = guest ? pick(GUEST_HAIR_BY_SKIN[skinIndex]) : null;
   const guestHairStyle = guest ? pick(GUEST_HAIR[femaleGuest ? 'female' : 'male']) : null;
   const headIndex = guest ? Math.floor(Math.random() * GUEST_HEADS.length) : 0;
   const guestHeadGeometry = guest ? GUEST_HEADS[headIndex] : FIG.head;
-  const outfit = !valet ? null : role === 'rival' ? { coat: 0x1f3a7a, trim: 0xc0d4ff } : role === 'doorman' ? { coat: 0x24262b, trim: 0xd6b674 } : equippedItem('outfit', OUTFITS);
-  const coat = valet ? outfit.coat : pick(COAT_TONES);          // valet: the equipped uniform (default Nocturne burgundy)
+  const outfit = !valet ? null : rival ? rival : role === 'doorman' ? { coat: 0x24262b, trim: 0xd6b674 } : equippedItem('outfit', OUTFITS);
+  const coat = valet ? outfit.coat : pick(guest ? wardrobes[venue] || COAT_TONES : COAT_TONES);          // valet: the equipped uniform (default Nocturne burgundy)
   const dress = !valet && Math.random() < 0.3;
   const pants = valet ? 0x14181a : pick(PANT_TONES);
 
   const root = new THREE.Group();
-  const upper = new THREE.Group();   // everything above the hips (leans when running, bobs when walking)
+  const upper = new THREE.Group();
+  upper.userData.uniform=valet;   // everything above the hips (leans when running, bobs when walking)
   root.add(upper);
 
   const mk = (geo, color, x, y, z, parent = upper) => {
@@ -1472,7 +1501,11 @@ function makePerson(role) {
     pivot.position.set(x, y, 0);
     mk(geo, color, 0, -len / 2, 0, pivot);
     if (handColor !== undefined) {
-      mk(FIG.hand, handColor, 0, -len - 0.02, 0, pivot);
+      const hand=mk(FIG.hand, valet ? 0xfff5dc : handColor, 0, -len - 0.02, 0, pivot);
+      if(valet) {
+        hand.scale.setScalar(1.32);
+        mk(FIG.cuff,outfit.trim,0,-len+.049,0,pivot);
+      }
     } else if (geo === FIG.leg) {
       mk(FIG.shoe, 0x101010, 0, -len + 0.03, 0.04, pivot);
     }
@@ -1491,6 +1524,8 @@ function makePerson(role) {
   // torso, arms, head
   const torso = mk(FIG.torso, coat, 0, 0.62, 0);
   torso.scale.set(1.15, 1, 0.8);
+  // Fill the space between the independent hip pivots and the jacket.
+  if(!dress) mk(FIG.belt,pants,0,.404,0).scale.set(.79,1.77,.74);
   const armL = limb(FIG.arm, coat, -0.2, 0.8, 0.33, skin);
   const armR = limb(FIG.arm, coat, 0.2, 0.8, 0.33, skin);
   upper.add(armL, armR);
@@ -1503,18 +1538,35 @@ function makePerson(role) {
 
   let bag = null;
   if (valet) {
+    head.scale.setScalar(1.13);
+    const hair=rival?.hair || 0x36222b;
+    mk(FIG.head,hair,0,1.01,-.071).scale.set(1.13,.95,.8);
+    for(const side of [-1,1]){
+      mk(FIG.button,0x161627,.063*side,1.006,.158).scale.set(.76,1.17,.52);
+      const smile=mk(FIG.piping,0x622f25,.016*side,.948,.162);
+      smile.scale.set(.38,1.15,.38);
+      smile.rotation.z=side*(rival===uniforms.Ace ? .05:.39);
+      mk(FIG.button,skin,.164*side,.987,0).scale.set(1.13,1.55,1.14);
+      mk(FIG.shoe,outfit.trim,.181*side,.802,0).scale.set(.94,.62,.74);
+      mk(FIG.piping,0xfff1ce,.049*side,.784,.102).rotation.z=.83*side;
+    }
+    if(rival===uniforms.Sofia) mk(FIG.head,hair,0,.91,-.195).scale.set(.83,1.13,.85);
+    if(rival===uniforms.Ace) mk(FIG.shoe,0x0b1020,0,1.011,.146).scale.set(2.25,1.12,.3);
     mk(FIG.belt, outfit.trim, 0, 0.45, 0);                                   // gold belt
     mk(FIG.button, outfit.trim, -0.05, 0.62, 0.125);                         // gold buttons
     mk(FIG.button, outfit.trim, 0.05, 0.62, 0.125);
     mk(FIG.button, outfit.trim, -0.05, 0.72, 0.115);
     mk(FIG.button, outfit.trim, 0.05, 0.72, 0.115);
-    const hat = role === 'valet' ? equippedItem('hat', HATS).id : 'cap';
+    const hat = role === 'valet' ? equippedItem('hat', HATS).id : rival?.hat || 'cap';
     if (hat === 'tophat') {
       mk(FIG.hatBrimS, 0x14181a, 0, 1.1, 0);
       mk(FIG.topCrown, 0x14181a, 0, 1.21, 0);
+      mk(FIG.capBand,outfit.trim,0,1.16,0).scale.set(.77,1.45,.77);
     } else if (hat === 'beret') {
       const b = mk(FIG.beret, outfit.coat, 0.03, 1.12, 0);
-      b.scale.set(1, 0.45, 1);
+      b.scale.set(1.16, .62, 1.14);
+      b.rotation.z=-.19;
+      mk(FIG.button,outfit.trim,.133,1.203,.062).scale.setScalar(1.7);
     } else if (hat === 'crown') {
       mk(FIG.crownBase, 0xffd34a, 0, 1.13, 0);
       for (let i = 0; i < 5; i++) {
@@ -1522,15 +1574,33 @@ function makePerson(role) {
         mk(FIG.spike, 0xffd34a, Math.cos(a) * 0.13, 1.21, Math.sin(a) * 0.13);
       }
     } else {
-      mk(FIG.capTop, outfit.coat, 0, 1.13, 0);                                 // peaked valet cap
-      mk(FIG.capBand, outfit.trim, 0, 1.095, 0);
-      mk(FIG.brim, 0x14181a, 0, 1.085, 0.14);
+      if(hat==='band'||hat==='visor'){
+        mk(FIG.hair,hair,0,1.099,-.009).scale.set(1.12,.81,1.12);
+      }else{
+        mk(FIG.capTop,outfit.coat,0,1.16,0).scale.set(1.25,1.13,1.25);
+        // Gold chevron reads from the overhead arcade view.
+        for(const side of [-1,1])
+          mk(FIG.piping,outfit.trim,.04*side,1.214,.02).rotation.y=.55*side;
+      }
+      mk(FIG.capBand,outfit.trim,0,1.111,0).scale.set(1.18,1.74,1.18);
+      if(hat!=='band') mk(FIG.brim,hat==='visor'?outfit.coat:0x111629,0,1.092,.176).scale.set(1.36,1,1.25);
     }
   } else {
     if (role === 'guest') {
       // One shared hair mesh per guest, plus an occasional hat over the hairstyle.
       const hair = mk(guestHairGeometryFor(headIndex, guestHairStyle), skin, 0, 1.025, 0);
       hair.material = guestHairMaterial(HAIR[guestHairName]);
+      if(venue===9){
+        mk(FIG.scarf,0xffefcf,0,.819,0);
+        mk(FIG.hair,coat,0,1.152,0).scale.set(1.24,.92,1.24);
+        mk(FIG.hand,0xffefcf,0,1.326,0);
+      }else if(venue===2 || venue===7){
+        mk(FIG.hatBrim,0xffd796,0,1.151,0);
+        mk(FIG.hatCrown,0xfab85c,0,1.21,0);
+        mk(FIG.capBand,coat,0,1.18,0).scale.set(.87,1,.87);
+      }else if(venue===8 || venue===5){
+        for(const side of [-1,1]) mk(FIG.spike,0xffda88,.046*side,.808,.119).rotation.z=side*1.57;
+      }else
       // Hats only go on styles that sit flat enough to fit under the crown.
       if (['maleShort', 'malePart', 'femaleBob', 'femaleLong'].includes(guestHairStyle) && Math.random() < 0.2) {
         mk(FIG.hatBrim, 0x22262a, 0, 1.135, -0.005).scale.set(0.76, 1, 0.76);
@@ -1542,11 +1612,16 @@ function makePerson(role) {
     } else {
       mk(FIG.hair, pick(HAIR_TONES), 0, 1.01, -0.01);
     }
-    if (Math.random() < 0.4) {                                            // carrying a bag
+    if ((guest && venue===6) || Math.random() < 0.4) {
       bag = new THREE.Mesh(FIG.bag, figMat(pick([0x4a3426, 0x2a2f3a, 0x8a6a3a])));
       bag.position.set(0, -0.46, 0);
       bag.castShadow = false;
       bag.raycast = () => {};
+      if(guest && venue===6){
+        bag.material=figMat(0xe95d24);
+        bag.scale.set(1.55,1.3,1.14);
+        mk(FIG.belt,0xffdc83,0,-.46,0,armL).scale.set(.48,1.22,1.41);
+      }
       armL.add(bag);
     }
   }
@@ -1617,6 +1692,67 @@ export function clearFigures() {
 
 // Limbs follow the real ground speed: the stride phase advances with the distance covered (no foot sliding),
 // the swing eases in and out instead of snapping between idle / walk / run.
+// Predict a near miss from the actual velocity (including reverse and slides).
+// Check each body circle so long cars trigger the reaction at the bumper.
+function approachingCar(f) {
+  const p = f.root.position;
+  let best = .44, threat = null;
+  for (const car of cars) {
+    if (car.parked || car.snap || car.waiting) continue;
+    const {vx,vz} = car;
+    const speed2 = vx*vx + vz*vz;
+    if (!(speed2 > 1.44)) continue;
+    const sx = Math.sin(car.yaw), sz = Math.cos(car.yaw);
+    const radius = CAR_BODY_RADIUS + f.r + .14;
+    for (const off of bodyOffsets(car)) {
+      const dx = p.x - car.x - sx*off, dz = p.z - car.z - sz*off;
+      const ahead = dx*vx + dz*vz, dist2 = dx*dx + dz*dz;
+      if (ahead <= 0 || dist2 > 3.3*3.3) continue;
+      const disc = ahead*ahead - speed2*(dist2-radius*radius);
+      if (disc <= 0) continue;
+      const time = Math.max(0,(ahead-Math.sqrt(disc))/speed2);
+      if (time >= best) continue;
+      const speed = Math.sqrt(speed2);
+      best = time;
+      threat = {dx, dz, ux:vx/speed, uz:vz/speed};
+    }
+  }
+  return threat;
+}
+
+function stepAside(f, dt) {
+  if ((f.role !== 'guest' && f.role !== 'rival') || f.poof !== null || f.popIn < .1 ||
+      f.noCollide || f.slip > 0 || f.catching) return false;
+  const p = f.root.position;
+  if (!f.fright) {
+    if (f.frightCooldown > 0) { f.frightCooldown -= dt; return false; }
+    const car = approachingCar(f);
+    if (!car) return false;
+    const {dx,dz,ux,uz} = car;
+    const side = dx*uz - dz*ux >= 0 ? 1 : -1;
+    // Prefer a diagonal backstep out of the lane. Check the full retreat
+    // against walls, parked cars and other walkers before committing.
+    const reaction = {time:.55, x:0, z:0, yaw:f.yaw};
+    for (const sign of [side,-side,0]) {
+      const x = ux*.53 + sign*uz*1.05, z = uz*.53 - sign*ux*1.05;
+      if (![.33,.66,1].every(k=>clearWalkerStep(f,p.x+x*k,p.z+z*k))) continue;
+      reaction.x = x; reaction.z = z;
+      break;
+    }
+    f.fright = reaction;
+    f.yaw = Math.atan2(-dx,-dz);
+    f.frightCooldown = 1.25;
+  }
+  const r = f.fright;
+  const ease = t => Math.max(0,(t-.21)/.34)**2;
+  const step = ease(r.time) - ease(r.time-dt);
+  const x = p.x + r.x*step, z = p.z + r.z*step;
+  if (step > 0 && clearWalkerStep(f,x,z)) { p.x = x; p.z = z; }
+  r.time -= dt;
+  if (r.time <= 0) { f.yaw = r.yaw; f.fright = null; }
+  return true;
+}
+
 function posePerson(f, dt) {
   const v = f.vs;
   const target = Math.min(1.15, v * 0.22) * (v > 0.12 ? 1 : 0);
@@ -1652,9 +1788,57 @@ function posePerson(f, dt) {
   }
   f.upper.rotation.x = f.anim === 'cuddle' ? 0.28 : f.anim === 'pet' ? 0.18 : f.leanS;
   f.upper.position.y = bob;
+  f.armL.rotation.y=f.armR.rotation.y=0;
+  if(!reduceMotion && f.role==='guest' && f.cheer>0){
+    f.cheer=Math.max(0,f.cheer-dt);
+    f.armL.rotation.x=f.armR.rotation.x=-1.5;
+    f.armR.rotation.order=f.armL.rotation.order='YXZ';
+    f.armR.rotation.y=-.32-.17*Math.sin(f.cheer*20);
+    f.armL.rotation.y=-f.armR.rotation.y;
+  }
+  f.upper.rotation.z=0;
+  f.upper.rotation.y=0;
+  if(!reduceMotion && (f.role==='rival'||f.role==='valet')){
+    f.upper.rotation.y=sw*amp*.19;
+    if(f.catching){
+      f.armR.rotation.x=-1.95;
+      f.armR.rotation.z=.67;
+      f.upper.rotation.y=-.26;
+    }else if(f.role==='rival' && f.slip>0){
+      f.slip=Math.max(0,f.slip-dt);
+      const wobble=Math.sin(f.slip*15)*Math.sin(Math.PI*f.slip);
+      f.upper.rotation.z=wobble*.6;
+      f.armL.rotation.z=-1.42+wobble;
+      f.armR.rotation.z=1.42+wobble;
+    }else if(f.disappointed>0){
+      f.disappointed=Math.max(0,f.disappointed-dt);
+      f.armL.rotation.z=-1.12;
+      f.armR.rotation.z=1.12;
+      f.upper.rotation.y=Math.sin(f.disappointed*14)*.34;
+    }else if(f.anim==='wave' && amp<.2){
+      f.upper.position.y+=.07*Math.max(0,Math.sin(f.t*12));
+      f.armL.rotation.z=-2.25+Math.sin(f.t*11)*.25;
+    }
+  }
+  if (f.fright) {
+    const t = .55 - f.fright.time;
+    const blend = Math.min(1,t/.075,f.fright.time/.2);
+    const startle = blend * (reduceMotion ? .45 : 1);
+    f.upper.rotation.x += (-.32 - f.upper.rotation.x)*startle;
+    f.armL.rotation.x += (-1.68 - f.armL.rotation.x)*startle;
+    f.armR.rotation.x += (-1.95 - f.armR.rotation.x)*startle;
+    f.armL.rotation.z -= .58*startle;
+    f.armR.rotation.z += .69*startle;
+    if (!reduceMotion) {
+      const stride = Math.sin(Math.min(1,t/.34)*Math.PI*2);
+      f.upper.position.y += .09*startle*Math.abs(stride);
+      f.legL.rotation.x += (.68*stride - f.legL.rotation.x)*blend;
+      f.legR.rotation.x = -f.legL.rotation.x;
+    }
+  }
 }
 
-const earnsRewards = () => !rush.debugRun && !rush.sceneLab && !rush.tutorialRun && !tutorial.on;
+const earnsRewards = () => !rush.daily && !rush.exhibition && !rush.debugRun && !rush.sceneLab && !rush.tutorialRun && !tutorial.on;
 const REST_EXERTION = 18;
 const REST_TIME = 15;
 const PARROT_PLAYER_PHASE = 12;
@@ -1744,7 +1928,7 @@ function closestMovingCar(pet) {
 function carClearance(x, z, car) {
   const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
   let distance = Infinity;
-  for (const offset of CAR_BODY_OFFSETS) distance = Math.min(distance, Math.hypot(x - (car.x + fx * offset), z - (car.z + fz * offset)) - CAR_BODY_RADIUS);
+  for (const offset of bodyOffsets(car)) distance = Math.min(distance, Math.hypot(x - (car.x + fx * offset), z - (car.z + fz * offset)) - CAR_BODY_RADIUS);
   return distance;
 }
 
@@ -2547,7 +2731,7 @@ export function pushFromObstacles(p, r, skip = null) {
   for (const c of cars) {
     if (c === skip) continue;
     const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
-      for (const off of CAR_BODY_OFFSETS) {
+      for (const off of bodyOffsets(c)) {
         const dx = p.x - (c.x + fx * off), dz = p.z - (c.z + fz * off), d = Math.hypot(dx, dz), min = r + CAR_BODY_RADIUS;
         if (d < min) out(dx, dz, d, min, `${c.id}:${p.role || 'walker'}`);
     }
@@ -2677,10 +2861,11 @@ export function updateFigures(dt) {
       f.anim = f.interactionAnimation || 'pet';
       if (f.interactionTime === 0) { f.anim = f.after; f.interactionPet = null; f.interactionAnimation = null; }
     }
+    const retreating = stepAside(f, dt);
     if (f.delay > 0) {
       f.delay -= dt;
       if (f.delay <= 0 && f.path) f.anim = f.moveAnim;
-    } else if (f.path && !socialising) {
+    } else if (f.path && !socialising && !retreating) {
       const p = f.path[0];
       const dx = p[0] - f.root.position.x, dz = p[1] - f.root.position.z, d = Math.hypot(dx, dz);
       if (d <= 1e-4) f.path.shift();
@@ -2744,6 +2929,13 @@ export function updateFigures(dt) {
       pos.x = THREE.MathUtils.clamp(pos.x, BOUNDS.minX + f.r, BOUNDS.maxX - f.r);
       pos.z = THREE.MathUtils.clamp(pos.z, (f.buildingRoute ? BUILDING_MIN_Z : BOUNDS.minZ) + f.r, BOUNDS.maxZ - f.r);
     }
+    // The AI keeps navigation coordinates separately from its rendered rig.
+    // Resolve crowd pressure on the walker before the player car's physics.
+    if (f.role === 'rival' && rush.rival?.fig === f && f.poof === null) {
+      const p = f.root.position;
+      pushFromObstacles(p, f.r);
+      rush.rival.x = p.x; rush.rival.z = p.z;
+    }
     const mx = f.root.position.x - f.px, mz = f.root.position.z - f.pz;
     f.px = f.root.position.x; f.pz = f.root.position.z;
     f.vs += (Math.min(8, Math.hypot(mx, mz) / Math.max(dt, 1e-4)) - f.vs) * Math.min(1, dt * 10);
@@ -2761,7 +2953,7 @@ export function updateFigures(dt) {
       f.life -= dt;
       if (f.life <= 0) f.poof = 0.25;
     }
-    f.root.scale.setScalar(Math.max(0.001, s * 1.3));
+    f.root.scale.setScalar(Math.max(0.001, s * (f.role==='valet'||f.role==='rival' ? 1.46 : 1.3)));
   }
   for (const pet of [...companions]) updateCompanion(pet, dt);
 }
@@ -2788,27 +2980,20 @@ export function valetHop(car, bay) {
 function buildRing(x, z, color, css, label) {
   const group = new THREE.Group();
   group.position.set(x, 0, z);
-  const ringMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(1.52, 1.7, 64), ringMat);
-  ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.08;
+  group.userData.staticBatchExclude = true;
+  const ring = groundRing(color);
   group.add(ring);
-  const fillMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.12, depthWrite: false });
-  const fill = new THREE.Mesh(new THREE.CircleGeometry(1.52, 48), fillMat);
-  fill.rotation.x = -Math.PI / 2;
-  fill.position.y = 0.07;
-  group.add(fill);
   const tex = addTextTexture(
     [{ text: label, size: 88, font: 'Fredoka, Arial, sans-serif', weight: '700', color: css, y: 128 }],
     { width: 512, height: 256, bg: '#0d1f1b', border: css },
   );
   const decal = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.8), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
   decal.rotation.x = -Math.PI / 2;
-  decal.position.set(0, 0.03, 1.0);
+  decal.position.set(0, 0.11, 1.0);
   group.add(decal);
   group.visible = false;
   scene.add(group);
-  return { group, ringMat, fillMat };
+  return { group, ringMat: ring.material };
 }
 
 export const handoff = buildRing(HANDOFF.x, HANDOFF.z, 0x5ee6a8, '#5ee6a8', 'PICK-UP');
@@ -2817,15 +3002,33 @@ export const dropoff = buildRing(DROPOFF.x, DROPOFF.z, 0xffc247, '#ffc247', 'DRO
 
 /* ---------- guide arrow, dust, sparks and ring bursts ---------- */
 export const guide = new THREE.Group();
+// Moves with the player. Never bake its two layers into the static venue.
+guide.userData.staticBatchExclude=true;
 
 {
-  const cone = new THREE.Mesh(
-    new THREE.ConeGeometry(0.3, 0.75, 3),
-    new THREE.MeshBasicMaterial({ color: 0xffc247, transparent: true, opacity: 0.9, depthWrite: false }),
-  );
-  cone.rotation.x = Math.PI / 2;     // the tip points along +z
-  cone.position.y = 0.15;
-  guide.add(cone);
+  // Flat, outlined chevron stays legible on marble, snow and asphalt.
+  const arrow=new THREE.Shape();
+  arrow.moveTo(0,.57);
+  arrow.lineTo(-.43,-.38);
+  arrow.lineTo(0,-.21);
+  arrow.lineTo(.43,-.38);
+  arrow.closePath();
+  const geometry=new THREE.ShapeGeometry(arrow);
+  const tip=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({
+    color:0xffc247,side:THREE.DoubleSide,toneMapped:false,depthWrite:false
+  }));
+  tip.rotation.x=Math.PI/2;
+  tip.position.y=.16;
+  const border=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({
+    color:0x081728,side:THREE.DoubleSide,toneMapped:false,depthWrite:false
+  }));
+  border.rotation.x=tip.rotation.x;
+  border.scale.set(1.36,1.32,1);
+  border.position.y=.14;
+  tip.renderOrder=2;
+  border.renderOrder=1;
+  tip.raycast=border.raycast=()=>{};
+  guide.add(tip,border);
   guide.visible = false;
   scene.add(guide);
 }

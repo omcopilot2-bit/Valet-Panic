@@ -6,7 +6,8 @@ import { ENGINE_PROFILES, engineRpm, gearForSpeed } from './audio.js';
 import { buildPlan, clearanceFn, routeAround, stepDrive } from './autodrive.js';
 import { approachPoint, coneAlleyArrivalRoute, coneAlleyExitRoute, deliverRoute, footRoute, parkRoute } from './routes.js';
 import { keyName } from './keymap.js';
-import { addBond, addCoins, addXp, equipCompanion, equippedCompanion, isLevelUnlocked, levelInfo, loadFromPlatform, purchaseCompanion, recordLevel, save, xpToNext } from './progress.js';
+import { dailyPlan, tomorrowPlan } from './daily.js';
+import { recordDaily, recordEndlessShift, addBond, addCoins, addXp, equipCompanion, equippedCompanion, isLevelUnlocked, levelInfo, loadFromPlatform, purchaseCompanion, recordLevel, save, xpToNext } from './progress.js';
 import { bondTier, calculateCoinReward, COMPANIONS } from './economy.js';
 import { MODEL_FILES } from './config.js';
 
@@ -238,17 +239,45 @@ test('shift coins reward service, star tiers, clean runs, perfect parking and on
   });
   assert.equal(calculateCoinReward({ parked: 2, delivered: 1, stars: 1, crashes: 1 }).total, 24, 'partial runs earn service coins but no clean-shift bonus');
   assert.equal(calculateCoinReward({ parked: 10, stars: 3, cleared: false, firstClear: true }).firstClear, 0, 'a first-clear reward requires finishing the shift');
-  assert.deepEqual(COMPANIONS.map((pet) => pet.price), [350, 700, 700, 1200, 2200]);
+  assert.deepEqual(COMPANIONS.map((pet) => pet.price), [200, 700, 700, 1200, 2200]);
   assert.equal(new Set(COMPANIONS.map((pet) => pet.id)).size, COMPANIONS.length, 'every shop companion has a unique save id');
 });
 
+test('daily dates, first wins, replays, missed days and career margins', () => {
+  const now = Date.UTC(2026,11,31,23,59,59,999);
+  const plan = dailyPlan(now);
+  assert.deepEqual(tomorrowPlan(now),dailyPlan(now+1));
+  assert.equal(new Set(plan.bays).size,5);
+  assert.notEqual(plan.bays[0],tomorrowPlan(now).bays[0]);
+  loadFromPlatform(JSON.stringify({levels:{1:{stars:1,best:90}}}));
+  assert.equal(save.career.nextShift,2);
+  recordLevel(LEVELS[0],80,2,3);
+  recordLevel(LEVELS[0],100,1,1);
+  assert.equal(save.levels[1].bestMargin,3);
+  assert.equal(save.levels[1].best,100);
+  recordEndlessShift(11,50,0,{margin:-1});
+  recordEndlessShift(11,90,0,{margin:-3});
+  assert.equal(save.endless[11].bestMargin,-1);
+  assert.equal(recordDaily(plan,plan.target-1,0).coins,0);
+  assert.equal(recordDaily(plan,5,5).coins,0);
+  assert.equal(recordDaily(plan,6,4).coins,25);
+  assert.equal(recordDaily(plan,7,2).coins,0);
+  assert.equal(recordDaily(plan,1,3).wonToday,true);
+  assert.equal(save.daily[plan.date].bestMargin,5);
+  assert.equal(recordDaily(dailyPlan(now+86400000*8),6,3).coins,25);
+  assert.equal(save.coins,50);
+  assert.equal(save.career.nextShift,2);
+  const win = n => calculateCoinReward({parked:n,delivered:n,stars:1,cleared:true,firstClear:true,crashes:0,keysLost:0,guestsLost:0}).total;
+  assert.ok(win(2)+10 < COMPANIONS[0].price && win(2)+win(3)+10 >= COMPANIONS[0].price);
+});
+
 test('coin wallet saves, rejects unaffordable / duplicate purchases and equips owned companions', () => {
-  loadFromPlatform(JSON.stringify({ coins: 349, ownedCompanions: ['pip', 'unknown'], equippedCompanion: 'pip' }), false);
-  assert.equal(save.coins, 349);
+  loadFromPlatform(JSON.stringify({ coins: 199, ownedCompanions: ['pip', 'unknown'], equippedCompanion: 'pip' }), false);
+  assert.equal(save.coins, 199);
   assert.deepEqual(save.ownedCompanions, ['pip'], 'unknown saved catalog ids are discarded');
   assert.equal(equippedCompanion().id, 'pip');
   assert.equal(purchaseCompanion('scout').reason, 'funds');
-  assert.equal(save.coins, 349, 'an unsuccessful purchase never charges the wallet');
+  assert.equal(save.coins, 199, 'an unsuccessful purchase never charges the wallet');
   addCoins(1);
   assert.equal(purchaseCompanion('scout').ok, true);
   assert.equal(save.coins, 0);

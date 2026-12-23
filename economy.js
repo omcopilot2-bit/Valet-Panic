@@ -1,7 +1,7 @@
 // Persistent coin economy and companion catalog. Shift tips remain score; these are wallet coins.
 // sfx picks the sound in audio.js ('pet' case); voice lines are keyed by game event.
 export const COMPANIONS = [
-  { id: 'scout', name: 'Scout', species: 'dog', icon: '🐕', price: 350, description: 'A loyal little hotel hound.', sfx: 'bark', voice: {
+  { id: 'scout', name: 'Scout', species: 'dog', icon: '🐕', price: 200, description: 'A loyal little hotel hound.', sfx: 'bark', voice: {
     perfect: ['Woof!', 'Arf arf!', '*tail wag*'], bump: ['*whimper*', 'Yip!'], hand: ['Boof!', 'Good service!'], rival: ['Grrr…', 'Grr! Mine!'], combo: ['Zoomies!', 'AWOO!'],
     win: ['Best day ever!', 'Zoomies!'], lose: ['*sad sigh*'], pet: ['*happy pants*', 'Woof!'], idle: ['*pant pant*', 'Ball?'] } },
   { id: 'pip', name: 'Pip', species: 'parrot', icon: '🦜', price: 700, description: 'A bright bird who rides at your shoulder.', sfx: 'chirp', voice: {

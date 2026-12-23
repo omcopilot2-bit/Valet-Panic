@@ -1,0 +1,12 @@
+Special vehicle sources for Valet Panic
+
+Kenney Car Kit (CC0 1.0)
+https://kenney-assets.itch.io/car-kit
+https://creativecommons.org/publicdomain/zero/1.0/
+See Kenney-Car-Kit-License.txt.
+
+Race, race-future, delivery, tractor, truck and firetruck models retrieved from
+https://github.com/Arslan12216775/kenney_car-kit/tree/153591d606970058a4d0e44aeadf435c2d3f89ed/Models/GLB%20format
+The sedan in this mirror matches the bundled original by SHA-256.
+The limousine is a custom stretch conversion of sedan.glb by Valet Panic.
+Custom vehicle liveries, ice cream sculpture and interface icons by Valet Panic.

@@ -329,14 +329,22 @@ export function stepDrive(car, plan, dt, o = {}) {
     // roll: the car only turns while it moves
     const dyaw = plan.steer * D.turnRate * Math.min(1, plan.v / D.rollSpeed) * dt;
     const mid = car.yaw + dyaw * 0.5;
-    car.yaw += dyaw;
-    car.x += Math.sin(mid) * plan.v * g * dt;
-    car.z += Math.cos(mid) * plan.v * g * dt;
+    const nextX = car.x + Math.sin(mid) * plan.v * g * dt;
+    const nextZ = car.z + Math.cos(mid) * plan.v * g * dt;
+    if (o.canMove && !o.canMove(nextX, nextZ, car.yaw + dyaw)) {
+      plan.v = 0;
+      status = 'blocked';
+      braking = true;
+    } else {
+      car.yaw += dyaw;
+      car.x = nextX;
+      car.z = nextZ;
+    }
 
     // end of this stretch
     const endD = Math.hypot(pts[last].x - car.x, pts[last].z - car.z);
     const past = (pts[last].x - car.x) * Math.sin(car.yaw + (g < 0 ? Math.PI : 0)) + (pts[last].z - car.z) * Math.cos(car.yaw + (g < 0 ? Math.PI : 0)) < 0;
-    if (k >= last - 1 && (endD < 0.14 || past || rem < 0.05) && !(plan.flow && plan.si === plan.segs.length - 1)) {
+    if (status !== 'blocked' && k >= last - 1 && (endD < 0.14 || past || rem < 0.05) && !(plan.flow && plan.si === plan.segs.length - 1)) {
       plan.v = 0;
       if (plan.si === plan.segs.length - 1) plan.done = true;
       else { plan.si++; plan.k = 0; plan.pause = D.gearPause; }
@@ -349,7 +357,7 @@ export function stepDrive(car, plan, dt, o = {}) {
   plan.waitT = status === 'blocked' && plan.v < 0.05 ? plan.waitT + dt : status === 'blocked' ? plan.waitT : 0;
 
   // lights and body: the same cues your own car shows
-  if (car.tailMat) car.tailMat.color.setHex(braking ? 0xff2a1a : g < 0 && plan.v > 0.05 ? 0xffe8c0 : 0x7a1410);
+  car.braking = braking;
   if (o.fx && car.body) {
     const accelAlong = dt > 0 ? (plan.v - prevV) / dt * g : 0;
     const roll = clamp(plan.steer * Math.min(1, plan.v / 3) * 0.035, -0.04, 0.04);
@@ -359,7 +367,7 @@ export function stepDrive(car, plan, dt, o = {}) {
     car.body.rotation.x += (pitch - car.body.rotation.x) * blend;
   }
   if (plan.done) {
-    if (car.tailMat) car.tailMat.color.setHex(0x7a1410);                                   // parked: lights back to idle
+    car.braking = false;
     if (o.fx && car.body) { car.body.rotation.x = 0; car.body.rotation.z = 0; }
     return 'done';
   }
